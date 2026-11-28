@@ -1,0 +1,460 @@
+use super::{
+    append_page_content, ensure_helvetica_font, get_page_box, load_pdf, parse_page_spec,
+    parse_unique_pages, save_pdf,
+};
+use crate::errors::{AppError, AppResult};
+use crate::jobs::CancelToken;
+use lopdf::{dictionary, Document, Object, ObjectId};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressReport {
+    pub output_path: String,
+    pub original_bytes: u64,
+    pub compressed_bytes: u64,
+    pub saved_percent: f64,
+    pub pruned_objects: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StampOptions {
+    pub page_numbers: bool,
+    pub number_position: Option<String>,
+    pub watermark_text: Option<String>,
+    pub watermark_size: Option<f32>,
+    pub custom_text: Option<String>,
+    pub custom_x: Option<f32>,
+    pub custom_y: Option<f32>,
+    pub image_path: Option<PathBuf>,
+    pub image_x: Option<f32>,
+    pub image_y: Option<f32>,
+    pub image_width: Option<f32>,
+    pub image_height: Option<f32>,
+}
+
+/// Merges multiple PDF files into `output_path` in the exact input order.
+pub fn merge_pdfs<F>(
+    inputs: &[PathBuf],
+    output_path: &Path,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<(u64, u32)>
+where
+    F: FnMut(u8, String),
+{
+    if inputs.len() < 2 {
+        return Err(AppError::Validation(
+            "sélectionnez au moins 2 fichiers PDF à fusionner".into(),
+        ));
+    }
+
+    let mut documents = Vec::with_capacity(inputs.len());
+    for (idx, path) in inputs.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        on_progress(
+            ((idx * 40) / inputs.len()) as u8,
+            format!("Lecture du fichier {}/{}", idx + 1, inputs.len()),
+        );
+        documents.push(load_pdf(path)?);
+    }
+
+    let mut max_id = 1u32;
+    let mut merged_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let mut merged_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let total_docs = documents.len();
+
+    for (idx, mut doc) in documents.into_iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        doc.renumber_objects_with(max_id);
+        max_id = doc.max_id + 1;
+
+        let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        for page_id in page_ids {
+            if let Ok(obj) = doc.get_object(page_id).cloned() {
+                merged_pages.insert(page_id, obj);
+            }
+        }
+        for (id, obj) in doc.objects {
+            merged_objects.entry(id).or_insert(obj);
+        }
+
+        let pct = 40 + (((idx + 1) * 45) / total_docs) as u8;
+        on_progress(
+            pct,
+            format!("Assemblage du document {}/{}", idx + 1, total_docs),
+        );
+    }
+
+    let mut out = Document::with_version("1.5");
+    out.objects = merged_objects;
+    out.max_id = max_id;
+
+    let pages_id = out.new_object_id();
+    let mut kids = Vec::with_capacity(merged_pages.len());
+
+    for (page_id, mut page_obj) in merged_pages {
+        if let Ok(dict) = page_obj.as_dict_mut() {
+            dict.set("Parent", pages_id);
+        }
+        out.objects.insert(page_id, page_obj);
+        kids.push(Object::Reference(page_id));
+    }
+
+    let total_pages = kids.len() as u32;
+    out.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Count" => kids.len() as i64,
+            "Kids" => kids,
+        }),
+    );
+
+    let catalog_id = out.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    out.trailer.set("Root", catalog_id);
+    out.renumber_objects();
+
+    on_progress(92, "Écriture du PDF fusionné...".into());
+    let size = save_pdf(&mut out, output_path)?;
+    Ok((size, total_pages))
+}
+
+/// Splits a PDF into per-page files or extracts a page specification into one PDF.
+pub fn split_pdf<F>(
+    input: &Path,
+    output_dir: &Path,
+    mode: &str,
+    page_spec: &str,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<Vec<String>>
+where
+    F: FnMut(u8, String),
+{
+    let doc = load_pdf(input)?;
+    let total = doc.get_pages().len() as u32;
+    if total == 0 {
+        return Err(AppError::Processing(
+            "le document PDF ne contient aucune page".into(),
+        ));
+    }
+
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document");
+
+    if mode == "extract_single" {
+        let keep = parse_unique_pages(page_spec, total)?;
+        let delete_list: Vec<u32> = (1..=total).filter(|p| !keep.contains(p)).collect();
+        let mut copy = doc;
+        if !delete_list.is_empty() {
+            copy.delete_pages(&delete_list);
+            copy.prune_objects();
+        }
+        let out_file = output_dir.join(format!("{stem}_extrait.pdf"));
+        on_progress(85, "Écriture du PDF extrait...".into());
+        save_pdf(&mut copy, &out_file)?;
+        return Ok(vec![out_file.to_string_lossy().to_string()]);
+    }
+
+    // Default: split each selected page into its own PDF file
+    let selected = parse_page_spec(page_spec, total)?;
+    let mut outputs = Vec::with_capacity(selected.len());
+    for (idx, page_num) in selected.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        let delete_list: Vec<u32> = (1..=total).filter(|p| p != page_num).collect();
+        let mut copy = doc.clone();
+        if !delete_list.is_empty() {
+            copy.delete_pages(&delete_list);
+            copy.prune_objects();
+        }
+        let out_file = output_dir.join(format!("{stem}_page_{page_num:03}.pdf"));
+        save_pdf(&mut copy, &out_file)?;
+        outputs.push(out_file.to_string_lossy().to_string());
+        let pct = (((idx + 1) * 100) / selected.len()) as u8;
+        on_progress(
+            pct,
+            format!("Page {page_num} exportée ({}/{})", idx + 1, selected.len()),
+        );
+    }
+    Ok(outputs)
+}
+
+/// Reorders/deletes pages, rotates pages, and crops page boxes.
+pub fn organize_pdf<F>(
+    input: &Path,
+    output_path: &Path,
+    page_order: Option<Vec<u32>>,
+    rotations: BTreeMap<u32, i64>,
+    crop_margins_pt: Option<[f32; 4]>, // [top, right, bottom, left]
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<u64>
+where
+    F: FnMut(u8, String),
+{
+    let mut doc = load_pdf(input)?;
+    let pages = doc.get_pages();
+    let total = pages.len() as u32;
+    if total == 0 {
+        return Err(AppError::Processing("PDF vide".into()));
+    }
+
+    let order = page_order.unwrap_or_else(|| (1..=total).collect());
+    if order.is_empty() {
+        return Err(AppError::Validation(
+            "aucune page restante après suppression".into(),
+        ));
+    }
+    for &p in &order {
+        if p == 0 || p > total {
+            return Err(AppError::Validation(format!(
+                "page {p} invalide (1..={total})"
+            )));
+        }
+    }
+
+    // Apply rotations & crop on the target pages before rebuilding Kids order
+    for (idx, &p) in order.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        if let Some(&page_id) = pages.get(&p) {
+            if let Some(&delta) = rotations.get(&p) {
+                let current_rot = doc
+                    .get_dictionary(page_id)
+                    .ok()
+                    .and_then(|d| d.get(b"Rotate").ok())
+                    .and_then(|r| r.as_i64().ok())
+                    .unwrap_or(0);
+                let next_rot = (current_rot + delta).rem_euclid(360);
+                if let Ok(dict) = doc.get_dictionary_mut(page_id) {
+                    dict.set("Rotate", next_rot);
+                }
+            }
+
+            if let Some([top, right, bottom, left]) = crop_margins_pt {
+                if top > 0.0 || right > 0.0 || bottom > 0.0 || left > 0.0 {
+                    let b = get_page_box(&doc, page_id);
+                    let nx0 = b[0] + left;
+                    let ny0 = b[1] + bottom;
+                    let nx1 = (b[2] - right).max(nx0 + 20.0);
+                    let ny1 = (b[3] - top).max(ny0 + 20.0);
+                    if let Ok(dict) = doc.get_dictionary_mut(page_id) {
+                        let rect = vec![
+                            Object::Real(nx0),
+                            Object::Real(ny0),
+                            Object::Real(nx1),
+                            Object::Real(ny1),
+                        ];
+                        dict.set("CropBox", rect.clone());
+                        dict.set("MediaBox", rect);
+                    }
+                }
+            }
+        }
+        on_progress(
+            (((idx + 1) * 70) / order.len()) as u8,
+            format!("Mise à jour page {p}"),
+        );
+    }
+
+    // Rebuild page tree in exact requested order (supports reordering and deletion)
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(|o| o.as_reference())
+        .map_err(|e| AppError::Processing(format!("catalogue PDF introuvable : {e}")))?;
+    let pages_root_id = doc
+        .get_dictionary(catalog_id)
+        .and_then(|c| c.get(b"Pages"))
+        .and_then(|o| o.as_reference())
+        .map_err(|e| AppError::Processing(format!("arbre Pages introuvable : {e}")))?;
+
+    let mut kids = Vec::with_capacity(order.len());
+    for p in &order {
+        let orig_id = *pages
+            .get(p)
+            .ok_or_else(|| AppError::Processing(format!("page {p} manquante")))?;
+        // Clone page dictionary if referenced multiple times
+        let cloned_obj = doc
+            .get_object(orig_id)
+            .map_err(|e| AppError::Processing(e.to_string()))?
+            .clone();
+        let new_page_id = doc.add_object(cloned_obj);
+        if let Ok(dict) = doc.get_dictionary_mut(new_page_id) {
+            dict.set("Parent", pages_root_id);
+        }
+        kids.push(Object::Reference(new_page_id));
+    }
+
+    if let Ok(root_pages) = doc.get_dictionary_mut(pages_root_id) {
+        root_pages.set("Kids", kids);
+        root_pages.set("Count", order.len() as i64);
+    }
+
+    doc.prune_objects();
+    doc.renumber_objects();
+    on_progress(92, "Enregistrement du PDF réorganisé...".into());
+    save_pdf(&mut doc, output_path)
+}
+
+/// Compresses PDF streams and prunes unreferenced objects.
+pub fn compress_pdf<F>(
+    input: &Path,
+    output_path: &Path,
+    mut on_progress: F,
+) -> AppResult<CompressReport>
+where
+    F: FnMut(u8, String),
+{
+    let original_bytes = std::fs::metadata(input)?.len();
+    on_progress(15, "Chargement et analyse de la structure PDF...".into());
+    let mut doc = load_pdf(input)?;
+
+    on_progress(45, "Suppression des objets orphelins...".into());
+    let pruned = doc.prune_objects().len();
+    doc.delete_zero_length_streams();
+
+    on_progress(75, "Compression FlateDecode des flux...".into());
+    doc.compress();
+    doc.renumber_objects();
+
+    on_progress(92, "Écriture du PDF optimisé...".into());
+    let compressed_bytes = save_pdf(&mut doc, output_path)?;
+    let saved_percent = if original_bytes > 0 && compressed_bytes < original_bytes {
+        ((original_bytes - compressed_bytes) as f64 / original_bytes as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    Ok(CompressReport {
+        output_path: output_path.to_string_lossy().to_string(),
+        original_bytes,
+        compressed_bytes,
+        saved_percent: (saved_percent * 10.0).round() / 10.0,
+        pruned_objects: pruned,
+    })
+}
+
+/// Adds page numbers, diagonal watermark text, custom text, and/or an embedded image stamp.
+pub fn stamp_pdf<F>(
+    input: &Path,
+    output_path: &Path,
+    opts: &StampOptions,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<u64>
+where
+    F: FnMut(u8, String),
+{
+    let mut doc = load_pdf(input)?;
+    let pages: Vec<(u32, ObjectId)> = doc.get_pages().into_iter().collect();
+    let total = pages.len();
+    if total == 0 {
+        return Err(AppError::Processing("document PDF vide".into()));
+    }
+
+    let stamp_img_bytes = match &opts.image_path {
+        Some(p) => Some(std::fs::read(p)?),
+        None => None,
+    };
+
+    for (idx, (page_num, page_id)) in pages.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+
+        let box_rect = get_page_box(&doc, *page_id);
+        let width = box_rect[2] - box_rect[0];
+        let height = box_rect[3] - box_rect[1];
+
+        ensure_helvetica_font(&mut doc, *page_id, b"FRps")?;
+
+        let mut ops = String::new();
+        if opts.page_numbers {
+            let label = format!("Page {page_num} / {total}");
+            let esc = escape_pdf_str(&label);
+            let x = match opts.number_position.as_deref() {
+                Some("left") => box_rect[0] + 36.0,
+                Some("right") => box_rect[2] - 96.0,
+                _ => box_rect[0] + width * 0.5 - 28.0,
+            };
+            let y = box_rect[1] + 22.0;
+            ops.push_str(&format!(
+                "q 0.35 0.35 0.38 rg BT /FRps 10 Tf {x:.2} {y:.2} Td ({esc}) Tj ET Q\n"
+            ));
+        }
+
+        if let Some(wm) = opts
+            .watermark_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let esc = escape_pdf_str(wm);
+            let font_size = opts.watermark_size.unwrap_or(42.0).clamp(12.0, 140.0);
+            let cx = box_rect[0] + width * 0.25;
+            let cy = box_rect[1] + height * 0.42;
+            // 45° rotated semi-muted watermark
+            ops.push_str(&format!(
+                "q 0.72 0.72 0.76 rg BT /FRps {font_size:.1} Tf 0.7071 0.7071 -0.7071 0.7071 {cx:.2} {cy:.2} Tm ({esc}) Tj ET Q\n"
+            ));
+        }
+
+        if let Some(txt) = opts
+            .custom_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let esc = escape_pdf_str(txt);
+            let x = box_rect[0] + opts.custom_x.unwrap_or(48.0);
+            let y = box_rect[1] + opts.custom_y.unwrap_or(height - 48.0);
+            ops.push_str(&format!(
+                "q 0.12 0.12 0.14 rg BT /FRps 12 Tf {x:.2} {y:.2} Td ({esc}) Tj ET Q\n"
+            ));
+        }
+
+        if !ops.is_empty() {
+            append_page_content(&mut doc, *page_id, ops.into_bytes())?;
+        }
+
+        if let Some(ref img_bytes) = stamp_img_bytes {
+            let img_stream = lopdf::xobject::image_from(img_bytes.clone())
+                .map_err(|e| AppError::Processing(format!("image tampon invalide : {e}")))?;
+            let x = box_rect[0] + opts.image_x.unwrap_or(40.0);
+            let y = box_rect[1] + opts.image_y.unwrap_or(40.0);
+            let w = opts.image_width.unwrap_or(120.0).max(8.0);
+            let h = opts.image_height.unwrap_or(60.0).max(8.0);
+            doc.insert_image(*page_id, img_stream, (x, y), (w, h))
+                .map_err(|e| AppError::Processing(format!("insertion image échouée : {e}")))?;
+        }
+
+        let pct = (((idx + 1) * 90) / total) as u8;
+        on_progress(pct, format!("Annotation page {page_num}/{total}"));
+    }
+
+    on_progress(95, "Enregistrement du PDF annoté...".into());
+    save_pdf(&mut doc, output_path)
+}
+
+fn escape_pdf_str(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+}

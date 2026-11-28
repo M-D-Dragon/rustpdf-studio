@@ -1,0 +1,60 @@
+use crate::errors::{AppError, AppResult};
+use crate::modules::latex::templates::{builtin_templates, LatexTemplate};
+use crate::modules::latex::{
+    compile_latex, detect_latex_status, LatexCompileResult, LatexEngineStatus,
+};
+use crate::security::PathValidator;
+use crate::services::AppState;
+use std::path::PathBuf;
+use tauri::State;
+
+#[tauri::command]
+pub fn latex_status(state: State<'_, AppState>) -> LatexEngineStatus {
+    detect_latex_status(&state.current_settings())
+}
+
+#[tauri::command]
+pub fn latex_templates() -> Vec<LatexTemplate> {
+    builtin_templates()
+}
+
+#[tauri::command]
+pub async fn latex_compile(
+    source: String,
+    output_pdf_path: String,
+    engine: String,
+    project_id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<LatexCompileResult> {
+    let settings = state.current_settings();
+    let out = PathValidator::validate_output_path(&output_pdf_path)?;
+    let db = state.db.clone();
+    let assets = state.assets.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        compile_latex(
+            &source,
+            &out,
+            &engine,
+            project_id.as_deref(),
+            &settings,
+            &db,
+            &assets,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Processing(e.to_string()))??;
+
+    if let Some(ref p) = res.output_pdf_path {
+        let name = PathBuf::from(p)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("latex.pdf")
+            .to_string();
+        let _ = state
+            .db
+            .record_recent_file(&name, p, "latex.studio", res.output_bytes);
+    }
+
+    Ok(res)
+}

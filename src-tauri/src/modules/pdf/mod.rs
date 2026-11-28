@@ -1,0 +1,394 @@
+pub mod convert;
+pub mod inspect;
+pub mod ops;
+
+use crate::errors::{AppError, AppResult};
+use lopdf::{dictionary, Document, Object, ObjectId, Stream};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Parses human page ranges like `"1-3, 5, 8-10"` (1-based inclusive) into sorted/ordered page numbers.
+pub fn parse_page_spec(spec: &str, total_pages: u32) -> AppResult<Vec<u32>> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        return Ok((1..=total_pages).collect());
+    }
+    let mut pages = Vec::new();
+    for part in trimmed.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = token.split_once('-') {
+            let start: u32 = a
+                .trim()
+                .parse()
+                .map_err(|_| AppError::Validation(format!("numéro de page invalide : {a}")))?;
+            let end: u32 = b
+                .trim()
+                .parse()
+                .map_err(|_| AppError::Validation(format!("numéro de page invalide : {b}")))?;
+            if start == 0 || end == 0 || start > end || end > total_pages {
+                return Err(AppError::Validation(format!(
+                    "plage hors limites ({start}-{end} sur {total_pages} pages)"
+                )));
+            }
+            for p in start..=end {
+                pages.push(p);
+            }
+        } else {
+            let p: u32 = token
+                .parse()
+                .map_err(|_| AppError::Validation(format!("numéro de page invalide : {token}")))?;
+            if p == 0 || p > total_pages {
+                return Err(AppError::Validation(format!(
+                    "page {p} hors limites (1..={total_pages})"
+                )));
+            }
+            pages.push(p);
+        }
+    }
+    if pages.is_empty() {
+        return Err(AppError::Validation("aucune page sélectionnée".into()));
+    }
+    Ok(pages)
+}
+
+/// Parses a set of unique page numbers from a page spec.
+pub fn parse_unique_pages(spec: &str, total_pages: u32) -> AppResult<BTreeSet<u32>> {
+    Ok(parse_page_spec(spec, total_pages)?.into_iter().collect())
+}
+
+pub fn load_pdf(path: &Path) -> AppResult<Document> {
+    Document::load(path).map_err(|e| AppError::Processing(format!("lecture PDF échouée : {e}")))
+}
+
+pub fn save_pdf(doc: &mut Document, path: &Path) -> AppResult<u64> {
+    doc.save(path)
+        .map_err(|e| AppError::Processing(format!("écriture PDF échouée : {e}")))?;
+    Ok(std::fs::metadata(path)?.len())
+}
+
+/// Reads the effective `[x0, y0, x1, y1]` box (CropBox fallback MediaBox) for a page.
+pub fn get_page_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
+    let mut current = Some(page_id);
+    while let Some(id) = current {
+        if let Ok(dict) = doc.get_dictionary(id) {
+            for key in [b"CropBox".as_slice(), b"MediaBox".as_slice()] {
+                if let Ok(Object::Array(arr)) = dict.get(key) {
+                    if arr.len() == 4 {
+                        let vals: Vec<f32> = arr
+                            .iter()
+                            .filter_map(|o| match o {
+                                Object::Real(r) => Some(*r),
+                                Object::Integer(i) => Some(*i as f32),
+                                _ => None,
+                            })
+                            .collect();
+                        if vals.len() == 4 {
+                            return [vals[0], vals[1], vals[2], vals[3]];
+                        }
+                    }
+                }
+            }
+            current = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+        } else {
+            break;
+        }
+    }
+    [0.0, 0.0, 595.0, 842.0] // A4 default
+}
+
+/// Ensures a standard Helvetica Type1 font (`/F1`) exists on the given page resources.
+pub fn ensure_helvetica_font(
+    doc: &mut Document,
+    page_id: ObjectId,
+    font_key: &[u8],
+) -> AppResult<()> {
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+
+    let res_id_opt = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Resources").ok())
+        .and_then(|r| r.as_reference().ok());
+
+    if let Some(res_id) = res_id_opt {
+        let font_dict_ref = doc
+            .get_dictionary(res_id)
+            .ok()
+            .and_then(|r| r.get(b"Font").ok())
+            .and_then(|f| f.as_reference().ok());
+
+        if let Some(fd_id) = font_dict_ref {
+            if let Ok(fd) = doc.get_dictionary_mut(fd_id) {
+                fd.set(font_key, Object::Reference(font_id));
+                return Ok(());
+            }
+        }
+        if let Ok(res_dict) = doc.get_dictionary_mut(res_id) {
+            match res_dict.get_mut(b"Font") {
+                Ok(Object::Dictionary(fd)) => {
+                    fd.set(font_key, Object::Reference(font_id));
+                }
+                _ => {
+                    res_dict.set(
+                        "Font",
+                        dictionary! {
+                            String::from_utf8_lossy(font_key).to_string() => Object::Reference(font_id)
+                        },
+                    );
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    if let Ok(page_dict) = doc.get_dictionary_mut(page_id) {
+        match page_dict.get_mut(b"Resources") {
+            Ok(Object::Dictionary(res_dict)) => match res_dict.get_mut(b"Font") {
+                Ok(Object::Dictionary(fd)) => {
+                    fd.set(font_key, Object::Reference(font_id));
+                }
+                _ => {
+                    res_dict.set(
+                        "Font",
+                        dictionary! {
+                            String::from_utf8_lossy(font_key).to_string() => Object::Reference(font_id)
+                        },
+                    );
+                }
+            },
+            _ => {
+                page_dict.set(
+                    "Resources",
+                    dictionary! {
+                        "Font" => dictionary! {
+                            String::from_utf8_lossy(font_key).to_string() => Object::Reference(font_id)
+                        }
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Appends raw PDF drawing operations to a page's content stream.
+pub fn append_page_content(
+    doc: &mut Document,
+    page_id: ObjectId,
+    extra_ops: Vec<u8>,
+) -> AppResult<()> {
+    let stream_id = doc.add_object(Stream::new(dictionary! {}, extra_ops));
+    let page = doc
+        .get_dictionary_mut(page_id)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+
+    match page.get_mut(b"Contents") {
+        Ok(Object::Array(arr)) => {
+            arr.push(Object::Reference(stream_id));
+        }
+        Ok(Object::Reference(existing_id)) => {
+            let first = *existing_id;
+            page.set(
+                "Contents",
+                Object::Array(vec![Object::Reference(first), Object::Reference(stream_id)]),
+            );
+        }
+        _ => {
+            page.set("Contents", Object::Reference(stream_id));
+        }
+    }
+    Ok(())
+}
+
+/// Helper for tests and blank page synthesis.
+pub fn create_sample_pdf(page_texts: &[&str]) -> Document {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font_id },
+    });
+
+    let mut kids = Vec::new();
+    for text in page_texts {
+        let escaped = text
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let content = format!("BT /F1 18 Tf 72 720 Td ({escaped}) Tj ET");
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        kids.push(page_id.into());
+    }
+
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Count" => kids.len() as i64,
+            "Kids" => kids,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert::{images_to_pdf, pdf_to_images};
+    use super::inspect::{export_pdf_text, inspect_pdf, update_metadata, PdfMetadata};
+    use super::ops::{compress_pdf, merge_pdfs, organize_pdf, split_pdf, stamp_pdf, StampOptions};
+    use super::*;
+    use crate::jobs::CancelToken;
+    use crate::storage::TempWorkspace;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn pdf_pipeline_end_to_end() {
+        let base = std::env::temp_dir().join("rustpdf_pdf_tests");
+        let ws = TempWorkspace::create(&base, "pdf").unwrap();
+
+        let p1 = ws.child("a.pdf");
+        let p2 = ws.child("b.pdf");
+        let mut d1 = create_sample_pdf(&["Page Un", "Page Deux"]);
+        let mut d2 = create_sample_pdf(&["Page Trois"]);
+        save_pdf(&mut d1, &p1).unwrap();
+        save_pdf(&mut d2, &p2).unwrap();
+
+        let cancel = CancelToken::default();
+
+        // 1. Merge
+        let merged = ws.child("merged.pdf");
+        let (_, count) =
+            merge_pdfs(&[p1.clone(), p2.clone()], &merged, &cancel, |_, _| {}).unwrap();
+        assert_eq!(count, 3);
+
+        // 2. Split extract
+        let split_dir = ws.child("split");
+        std::fs::create_dir_all(&split_dir).unwrap();
+        let extracted = split_pdf(
+            &merged,
+            &split_dir,
+            "extract_single",
+            "2-3",
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(extracted.len(), 1);
+        let insp = inspect_pdf(Path::new(&extracted[0])).unwrap();
+        assert_eq!(insp.page_count, 2);
+
+        // 3. Organize (reverse + rotate + crop)
+        let organized = ws.child("organized.pdf");
+        let mut rots = BTreeMap::new();
+        rots.insert(1, 90);
+        organize_pdf(
+            &merged,
+            &organized,
+            Some(vec![3, 1]),
+            rots,
+            Some([10.0, 10.0, 10.0, 10.0]),
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(inspect_pdf(&organized).unwrap().page_count, 2);
+
+        // 4. Stamp + Compress
+        let stamped = ws.child("stamped.pdf");
+        stamp_pdf(
+            &organized,
+            &stamped,
+            &StampOptions {
+                page_numbers: true,
+                number_position: Some("center".into()),
+                watermark_text: Some("CONFIDENTIEL".into()),
+                watermark_size: Some(36.0),
+                custom_text: Some("RustPDF".into()),
+                custom_x: None,
+                custom_y: None,
+                image_path: None,
+                image_x: None,
+                image_y: None,
+                image_width: None,
+                image_height: None,
+            },
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+
+        let compressed = ws.child("compressed.pdf");
+        let rep = compress_pdf(&stamped, &compressed, |_, _| {}).unwrap();
+        assert!(rep.compressed_bytes > 0);
+
+        // 5. Metadata & text export
+        let meta_out = ws.child("meta.pdf");
+        update_metadata(
+            &compressed,
+            &meta_out,
+            &PdfMetadata {
+                title: "Rapport Studio".into(),
+                author: "Antigravity".into(),
+                subject: "".into(),
+                keywords: "rust,pdf".into(),
+                creator: "RustPDF Studio".into(),
+                producer: "RustPDF Studio".into(),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_pdf(&meta_out).unwrap().metadata.title,
+            "Rapport Studio"
+        );
+
+        let md_out = ws.child("out.md");
+        let (_, preview) = export_pdf_text(&merged, &md_out, "md", "all").unwrap();
+        assert!(preview.contains("Page 1"));
+
+        // 6. PDF -> Images (hayro) -> PDF
+        let img_dir = ws.child("imgs");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let imgs = pdf_to_images(&merged, &img_dir, "png", 72.0, "1", &cancel, |_, _| {}).unwrap();
+        assert_eq!(imgs.len(), 1);
+        assert!(Path::new(&imgs[0]).exists());
+
+        let from_img_pdf = ws.child("from_img.pdf");
+        let (_, img_pages) = images_to_pdf(
+            &[PathBuf::from(&imgs[0])],
+            &from_img_pdf,
+            "a4",
+            20.0,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(img_pages, 1);
+        assert_eq!(inspect_pdf(&from_img_pdf).unwrap().page_count, 1);
+    }
+}
