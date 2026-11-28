@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore, type NavSection } from '$lib/stores/app.svelte';
+  import { tr, type I18nKey } from '$lib/stores/i18n';
   import {
     Home,
     LayoutGrid,
@@ -15,28 +16,28 @@
 
   interface NavItem {
     id: NavSection;
-    label: string;
+    key: I18nKey;
     icon: any;
     group: 'studio' | 'modules' | 'workspace';
   }
 
   const items: NavItem[] = [
-    { id: 'home', label: 'Accueil', icon: Home, group: 'studio' },
-    { id: 'all-tools', label: 'Tous les outils', icon: LayoutGrid, group: 'studio' },
-    { id: 'pdf', label: 'PDF', icon: FileText, group: 'modules' },
-    { id: 'image', label: 'Images', icon: Image, group: 'modules' },
-    { id: 'media', label: 'Audio et vidéo', icon: Film, group: 'modules' },
-    { id: 'office', label: 'Office', icon: FileSpreadsheet, group: 'modules' },
-    { id: 'latex', label: 'LaTeX', icon: FileCode2, group: 'modules' },
-    { id: 'projects', label: 'Mes projets', icon: FolderKanban, group: 'workspace' },
-    { id: 'history', label: 'Historique', icon: History, group: 'workspace' },
-    { id: 'settings', label: 'Paramètres', icon: Settings, group: 'workspace' },
+    { id: 'home', key: 'home', icon: Home, group: 'studio' },
+    { id: 'all-tools', key: 'allTools', icon: LayoutGrid, group: 'studio' },
+    { id: 'pdf', key: 'pdf', icon: FileText, group: 'modules' },
+    { id: 'image', key: 'image', icon: Image, group: 'modules' },
+    { id: 'media', key: 'media', icon: Film, group: 'modules' },
+    { id: 'office', key: 'office', icon: FileSpreadsheet, group: 'modules' },
+    { id: 'latex', key: 'latex', icon: FileCode2, group: 'modules' },
+    { id: 'projects', key: 'projects', icon: FolderKanban, group: 'workspace' },
+    { id: 'history', key: 'history', icon: History, group: 'workspace' },
+    { id: 'settings', key: 'settings', icon: Settings, group: 'workspace' },
   ];
 
-  const groups: { key: NavItem['group']; title: string }[] = [
-    { key: 'studio', title: 'Studio' },
-    { key: 'modules', title: 'Traitement' },
-    { key: 'workspace', title: 'Espace' },
+  const groups: { key: NavItem['group']; labelKey: I18nKey }[] = [
+    { key: 'studio', labelKey: 'navStudio' },
+    { key: 'modules', labelKey: 'navProcessing' },
+    { key: 'workspace', labelKey: 'navWorkspace' },
   ];
 </script>
 
@@ -45,21 +46,22 @@
     {#each groups as group}
       <div class="nav-group">
         {#if !appStore.sidebarCollapsed}
-          <div class="nav-group-label">{group.title}</div>
+          <div class="nav-group-label">{tr(appStore.language, group.labelKey)}</div>
         {/if}
         {#each items.filter((i) => i.group === group.key) as item}
           {@const Icon = item.icon}
           {@const active = appStore.activeSection === item.id && !appStore.activeToolId}
+          {@const label = tr(appStore.language, item.key)}
           <button
             type="button"
             class="nav-item"
             class:active
-            title={item.label}
+            title={label}
             onclick={() => appStore.navigate(item.id)}
           >
             <Icon size={17} strokeWidth={active ? 2.1 : 1.75} />
             {#if !appStore.sidebarCollapsed}
-              <span>{item.label}</span>
+              <span>{label}</span>
             {/if}
           </button>
         {/each}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
+  import { tr } from '$lib/stores/i18n';
   import { Database, Cpu, Activity } from 'lucide-svelte';
 
   let activeJob = $derived(
@@ -12,7 +13,7 @@
   <div class="status-left">
     <span class="status-chip">
       <Database size={12} />
-      SQLite local
+      {tr(appStore.language, 'sqliteLocal')}
     </span>
     <span class="status-chip tabular-nums">
       <Cpu size={12} />
@@ -30,7 +31,7 @@
       <span>{activeJob.operationName} — {activeJob.progress}%</span>
     {:else}
       <Activity size={12} />
-      <span>Prêt · File inactive</span>
+      <span>{tr(appStore.language, 'readyIdle')}</span>
     {/if}
   </button>
 </footer>

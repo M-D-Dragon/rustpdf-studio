@@ -29,6 +29,7 @@ export interface ToastMessage {
 
 class AppStore {
   theme = $state<'dark' | 'light'>('dark');
+  language = $state<'fr' | 'en'>('fr');
   activeSection = $state<NavSection>('home');
   activeToolId = $state<string | null>(null);
   activeToolDescriptor = $state<ToolModuleDescriptor | null>(null);
@@ -58,6 +59,8 @@ class AppStore {
       ]);
       this.settings = settings;
       this.applyTheme(settings.theme === 'light' ? 'light' : 'dark');
+      this.language = settings.language === 'en' ? 'en' : 'fr';
+      document.documentElement.lang = this.language;
       this.dashboard = summary;
       this.modules = summary.modules;
       this.jobs = historyJobs;
@@ -102,6 +105,10 @@ class AppStore {
   }
 
   async openTool(toolId: string) {
+    if (toolId === 'projects.workspace') {
+      this.navigate('projects');
+      return;
+    }
     this.loadingTool = true;
     try {
       const descriptor = await api.loadModule(toolId);
@@ -151,6 +158,8 @@ class AppStore {
     const saved = await api.saveSettings(next);
     this.settings = saved;
     this.applyTheme(saved.theme === 'light' ? 'light' : 'dark');
+    this.language = saved.language === 'en' ? 'en' : 'fr';
+    document.documentElement.lang = this.language;
     await this.refreshDashboard();
     await this.refreshDiagnostics();
     this.notify('success', 'Paramètres enregistrés');

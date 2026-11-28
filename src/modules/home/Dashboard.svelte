@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore, type NavSection } from '$lib/stores/app.svelte';
+  import { tr } from '$lib/stores/i18n';
   import ToolCard from '$lib/components/ToolCard.svelte';
   import {
     Search,
@@ -58,12 +59,11 @@
     <div class="hero-main panel">
       <div class="hero-kicker">
         <ShieldCheck size={14} />
-        <span>Traitement natif hors ligne · Zéro télémétrie</span>
+        <span>{tr(appStore.language, 'heroKicker')}</span>
       </div>
-      <h1>Atelier documentaire local, rapide et modulaire.</h1>
+      <h1>{tr(appStore.language, 'heroTitle')}</h1>
       <p class="hero-lead">
-        Chargez uniquement les moteurs dont vous avez besoin. Chaque outil fonctionne sur votre
-        machine avec file de tâches bornée et historique SQLite.
+        {tr(appStore.language, 'heroLead')}
       </p>
 
       <div class="hero-search-row">
@@ -77,13 +77,13 @@
           />
         </div>
         <button type="button" class="btn btn-primary" onclick={() => appStore.navigate('all-tools')}>
-          Catalogue complet <ArrowRight size={15} />
+          {tr(appStore.language, 'fullCatalog')} <ArrowRight size={15} />
         </button>
       </div>
     </div>
 
     <div class="hero-side panel">
-      <div class="side-title">Accès rapides</div>
+      <div class="side-title">{tr(appStore.language, 'quickAccess')}</div>
       <div class="quick-actions">
         <button type="button" class="quick-btn" onclick={() => appStore.openTool('pdf.merge')}>
           <FileText size={16} />
@@ -108,7 +108,7 @@
   <!-- Visual Category Strip -->
   <section class="section-block">
     <div class="section-head">
-      <h2>Domaines de travail</h2>
+      <h2>{tr(appStore.language, 'workDomains')}</h2>
     </div>
     <div class="category-grid">
       {#each categories as cat}
@@ -132,7 +132,7 @@
   <!-- Most Used / Filtered Tools -->
   <section class="section-block">
     <div class="section-head">
-      <h2>{localSearch.trim() ? 'Résultats de recherche' : 'Outils principaux & les plus utilisés'}</h2>
+      <h2>{localSearch.trim() ? tr(appStore.language, 'searchResults') : tr(appStore.language, 'topTools')}</h2>
       <button type="button" class="link-btn" onclick={() => appStore.navigate('all-tools')}>
         Voir les {appStore.modules.length} outils
       </button>
@@ -148,15 +148,15 @@
   <section class="ledger-grid">
     <div class="panel ledger-panel">
       <div class="ledger-head">
-        <h3>Derniers fichiers traités</h3>
+        <h3>{tr(appStore.language, 'recentFiles')}</h3>
         <button type="button" class="link-btn" onclick={() => appStore.navigate('history')}>
-          Historique
+          {tr(appStore.language, 'history')}
         </button>
       </div>
       {#if !appStore.dashboard?.recentFiles.length}
         <div class="ledger-empty">
           <Clock size={18} />
-          <span>Aucun fichier traité pour le moment.</span>
+          <span>{tr(appStore.language, 'noRecentFiles')}</span>
         </div>
       {:else}
         <ul class="ledger-list">
@@ -175,7 +175,7 @@
 
     <div class="panel ledger-panel">
       <div class="ledger-head">
-        <h3>Projets récents</h3>
+        <h3>{tr(appStore.language, 'recentProjects')}</h3>
         <button type="button" class="link-btn" onclick={() => appStore.navigate('projects')}>
           Gérer
         </button>
@@ -183,7 +183,7 @@
       {#if !appStore.dashboard?.recentProjects.length}
         <div class="ledger-empty">
           <FolderKanban size={18} />
-          <span>Aucun projet enregistré dans SQLite.</span>
+          <span>{tr(appStore.language, 'noRecentProjects')}</span>
         </div>
       {:else}
         <ul class="ledger-list">

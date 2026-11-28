@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
+  import { tr } from '$lib/stores/i18n';
   import { Search, Sun, Moon, Activity, PanelLeftClose, PanelLeftOpen } from 'lucide-svelte';
 
   let runningCount = $derived(
@@ -34,14 +35,14 @@
     onclick={() => (appStore.commandPaletteOpen = true)}
   >
     <Search size={15} />
-    <span>Rechercher un outil, une action ou un projet...</span>
+    <span>{tr(appStore.language, 'searchPlaceholder')}</span>
     <kbd class="shortcut-kbd">Ctrl K</kbd>
   </button>
 
   <div class="topbar-right">
     <span class="offline-pill" title="Traitement 100 % local et hors ligne">
       <span class="offline-dot"></span>
-      Local
+      {tr(appStore.language, 'localPill')}
     </span>
 
     <button
