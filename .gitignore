@@ -1,0 +1,21 @@
+# Rust & Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Node / pnpm / Vite
+node_modules/
+dist/
+.vite/
+
+# Local databases & temp files
+*.db
+*.db-shm
+*.db-wal
+*.tmp
+*.log
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
