@@ -1,0 +1,75 @@
+<script lang="ts">
+  import { appStore } from '$lib/stores/app.svelte';
+  import { Database, Cpu, Activity } from 'lucide-svelte';
+
+  let activeJob = $derived(
+    appStore.jobs.find((j) => j.status === 'running' || j.status === 'pending')
+  );
+  let loadedCount = $derived(appStore.modules.filter((m) => m.loaded).length);
+</script>
+
+<footer class="statusbar">
+  <div class="status-left">
+    <span class="status-chip">
+      <Database size={12} />
+      SQLite local
+    </span>
+    <span class="status-chip tabular-nums">
+      <Cpu size={12} />
+      {loadedCount} module{loadedCount > 1 ? 's' : ''} actif{loadedCount > 1 ? 's' : ''}
+    </span>
+  </div>
+
+  <button
+    type="button"
+    class="status-right"
+    onclick={() => (appStore.jobDrawerOpen = !appStore.jobDrawerOpen)}
+  >
+    {#if activeJob}
+      <Activity size={12} />
+      <span>{activeJob.operationName} — {activeJob.progress}%</span>
+    {:else}
+      <Activity size={12} />
+      <span>Prêt · File inactive</span>
+    {/if}
+  </button>
+</footer>
+
+<style>
+  .statusbar {
+    height: var(--statusbar-height);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .status-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .status-chip,
+  .status-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .status-right {
+    color: var(--text-secondary);
+    padding: 2px 8px;
+    border-radius: 4px;
+  }
+
+  .status-right:hover {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+  }
+</style>

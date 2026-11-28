@@ -1,0 +1,347 @@
+<script lang="ts">
+  import { save } from '@tauri-apps/plugin-dialog';
+  import { appStore } from '$lib/stores/app.svelte';
+  import { api, formatBackendError } from '$lib/services/tauri';
+  import FilePickerList from '$lib/components/FilePickerList.svelte';
+  import LucideIcon from '$lib/components/LucideIcon.svelte';
+  import { ArrowLeft, Play, CheckCircle2 } from 'lucide-svelte';
+
+  let tool = $derived(appStore.activeToolDescriptor);
+  let files = $state<string[]>([]);
+  let busy = $state(false);
+  let resultText = $state<string | null>(null);
+  let ocrResult = $state<string | null>(null);
+
+  // Transform state
+  let outputFormat = $state('webp');
+  let quality = $state(86);
+  let resizeWidth = $state<number | null>(null);
+  let resizeHeight = $state<number | null>(null);
+  let keepAspect = $state(true);
+  let rotateDeg = $state(0);
+  let flipH = $state(false);
+  let flipV = $state(false);
+  let filter = $state('none');
+  let brightness = $state(0);
+  let contrast = $state(0);
+  let saturation = $state(0);
+  let sharpen = $state(0);
+
+  // Collage state
+  let columns = $state(3);
+  let cellWidth = $state(420);
+  let spacingPx = $state(16);
+
+  // OCR & BG Removal
+  let ocrLang = $state('fra+eng');
+  let bgTolerance = $state(38);
+
+  async function run() {
+    if (!tool || files.length === 0) {
+      appStore.notify('warning', 'Sélectionnez au moins une image');
+      return;
+    }
+    busy = true;
+    resultText = null;
+    ocrResult = null;
+    try {
+      if (tool.id === 'image.transform') {
+        const out = await save({
+          defaultPath: `image_traitee.${outputFormat}`,
+          filters: [{ name: outputFormat.toUpperCase(), extensions: [outputFormat] }],
+        });
+        if (!out) return;
+        const info = await api.imageProcess(files[0], out, {
+          outputFormat,
+          quality,
+          resizeWidth: resizeWidth || null,
+          resizeHeight: resizeHeight || null,
+          keepAspect,
+          crop: null,
+          rotateDeg,
+          flipHorizontal: flipH,
+          flipVertical: flipV,
+          filter,
+          brightness,
+          contrast,
+          saturation,
+          sharpen,
+        });
+        resultText = `${info.width}x${info.height} px (${info.outputBytes} octets) → ${info.outputPath}`;
+      } else if (tool.id === 'image.collage') {
+        const out = await save({
+          defaultPath: 'collage.png',
+          filters: [{ name: 'Image', extensions: ['png', 'jpg', 'webp'] }],
+        });
+        if (!out) return;
+        const info = await api.imageCollage(files, out, columns, cellWidth, spacingPx, [19, 22, 29]);
+        resultText = `Collage ${info.width}x${info.height} px → ${info.outputPath}`;
+      } else if (tool.id === 'image.ocr') {
+        const out = await save({
+          defaultPath: 'detourage.png',
+          filters: [{ name: 'PNG Transparent', extensions: ['png'] }],
+        });
+        if (!out) return;
+        const info = await api.imageRemoveBg(files[0], out, bgTolerance);
+        resultText = `Arrière-plan supprimé (PNG RGBA ${info.width}x${info.height}) → ${info.outputPath}`;
+      }
+      if (resultText) {
+        appStore.notify('success', 'Traitement image terminé', resultText);
+        await appStore.refreshDashboard();
+      }
+    } catch (err) {
+      appStore.notify('error', 'Erreur image', formatBackendError(err));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function runOcr() {
+    if (!files.length) return;
+    busy = true;
+    ocrResult = null;
+    try {
+      ocrResult = await api.imageOcr(files[0], ocrLang);
+      appStore.notify('success', 'Texte extrait via Tesseract');
+    } catch (err) {
+      appStore.notify('error', 'OCR indisponible', formatBackendError(err));
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+{#if tool}
+  <div class="workbench animate-enter">
+    <div class="wb-head">
+      <button type="button" class="btn btn-secondary" onclick={() => appStore.closeTool()}>
+        <ArrowLeft size={15} /> Retour
+      </button>
+      <div class="wb-title">
+        <span class="wb-ico"><LucideIcon name={tool.icon} size={20} /></span>
+        <div>
+          <h1>{tool.name}</h1>
+          <p>{tool.description}</p>
+        </div>
+      </div>
+      <span class="badge {tool.availability === 'ready' ? 'badge-ready' : 'badge-missing'}">
+        {tool.availability === 'ready' ? 'Natif Rust' : 'Tesseract requis (OCR)'}
+      </span>
+    </div>
+
+    <div class="panel wb-card">
+      <FilePickerList
+        bind:files
+        multiple={tool.id === 'image.collage'}
+        extensions={['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff']}
+        label="Sélectionner une ou plusieurs images"
+      />
+
+      {#if tool.id === 'image.transform'}
+        <div class="opt-grid">
+          <label class="field">
+            <span>Format de sortie</span>
+            <select class="select" bind:value={outputFormat}>
+              <option value="webp">WebP</option>
+              <option value="png">PNG</option>
+              <option value="jpg">JPEG</option>
+              <option value="bmp">BMP</option>
+              <option value="tiff">TIFF</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Qualité JPEG ({quality}%)</span>
+            <input type="range" min="10" max="100" bind:value={quality} />
+          </label>
+          <label class="field">
+            <span>Largeur cible (px, vide = auto)</span>
+            <input class="input tabular-nums" type="number" min="1" bind:value={resizeWidth} />
+          </label>
+          <label class="field">
+            <span>Hauteur cible (px, vide = auto)</span>
+            <input class="input tabular-nums" type="number" min="1" bind:value={resizeHeight} />
+          </label>
+          <label class="field">
+            <span>Rotation</span>
+            <select class="select" bind:value={rotateDeg}>
+              <option value={0}>0°</option>
+              <option value={90}>90°</option>
+              <option value={180}>180°</option>
+              <option value={270}>270°</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Filtre</span>
+            <select class="select" bind:value={filter}>
+              <option value="none">Aucun</option>
+              <option value="grayscale">Niveaux de gris</option>
+              <option value="sepia">Sépia</option>
+              <option value="invert">Négatif</option>
+              <option value="blur">Flou doux</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Luminosité ({brightness})</span>
+            <input type="range" min="-80" max="80" bind:value={brightness} />
+          </label>
+          <label class="field">
+            <span>Contraste ({contrast})</span>
+            <input type="range" min="-80" max="80" bind:value={contrast} />
+          </label>
+          <label class="field">
+            <span>Saturation ({saturation})</span>
+            <input type="range" min="-100" max="100" bind:value={saturation} />
+          </label>
+          <label class="field">
+            <span>Netteté ({sharpen})</span>
+            <input type="range" min="0" max="10" step="0.5" bind:value={sharpen} />
+          </label>
+        </div>
+        <div class="checks-row">
+          <label class="check"><input type="checkbox" bind:checked={keepAspect} /> Conserver le ratio</label>
+          <label class="check"><input type="checkbox" bind:checked={flipH} /> Miroir horizontal</label>
+          <label class="check"><input type="checkbox" bind:checked={flipV} /> Miroir vertical</label>
+        </div>
+      {:else if tool.id === 'image.collage'}
+        <div class="opt-grid">
+          <label class="field">
+            <span>Colonnes</span>
+            <input class="input tabular-nums" type="number" min="1" max="10" bind:value={columns} />
+          </label>
+          <label class="field">
+            <span>Largeur cellule (px)</span>
+            <input class="input tabular-nums" type="number" min="100" max="1600" bind:value={cellWidth} />
+          </label>
+          <label class="field">
+            <span>Espacement (px)</span>
+            <input class="input tabular-nums" type="number" min="0" max="100" bind:value={spacingPx} />
+          </label>
+        </div>
+      {:else if tool.id === 'image.ocr'}
+        <div class="opt-grid">
+          <label class="field">
+            <span>Tolérance détourage fond uni ({bgTolerance})</span>
+            <input type="range" min="8" max="140" bind:value={bgTolerance} />
+          </label>
+          <label class="field">
+            <span>Langues Tesseract (ex: fra+eng)</span>
+            <input class="input font-mono" type="text" bind:value={ocrLang} />
+          </label>
+        </div>
+      {/if}
+
+      <div class="wb-actions">
+        {#if tool.id === 'image.ocr'}
+          <button type="button" class="btn btn-secondary" disabled={busy || !files.length} onclick={runOcr}>
+            Lancer OCR (Tesseract)
+          </button>
+        {/if}
+        <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>
+          <Play size={15} /> {tool.id === 'image.ocr' ? 'Détourer le fond (PNG)' : 'Exécuter'}
+        </button>
+      </div>
+
+      {#if resultText}
+        <div class="result-banner"><CheckCircle2 size={16} /> <span>{resultText}</span></div>
+      {/if}
+      {#if ocrResult !== null}
+        <pre class="ocr-out font-mono">{ocrResult || '(Aucun texte détecté)'}</pre>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .workbench {
+    max-width: 980px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .wb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .wb-title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+  }
+  .wb-title h1 {
+    font-size: 20px;
+  }
+  .wb-title p {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .wb-ico {
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .wb-card {
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+  .checks-row {
+    display: flex;
+    gap: 18px;
+    flex-wrap: wrap;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .wb-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+  .result-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--success-soft);
+    color: var(--success);
+    font-size: 13px;
+  }
+  .ocr-out {
+    margin: 0;
+    padding: 14px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    white-space: pre-wrap;
+    max-height: 260px;
+    overflow: auto;
+  }
+</style>
