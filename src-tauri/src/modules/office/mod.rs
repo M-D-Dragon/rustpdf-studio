@@ -1,11 +1,18 @@
 use crate::config::{resolve_binary, AppSettings};
 use crate::errors::{AppError, AppResult};
+use crate::jobs::CancelToken;
+use crate::modules::image::run_ocr;
+use crate::modules::pdf::convert::pdf_to_images;
 use crate::modules::pdf::{load_pdf, save_pdf};
 use crate::storage::TempWorkspace;
 use lopdf::{dictionary, Document, Object, Stream};
 use serde::Serialize;
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use zip::write::SimpleFileOptions;
+use zip::ZipWriter;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -310,6 +317,206 @@ pub fn pdf_to_pdfa_gs(input: &Path, output_path: &Path) -> AppResult<OfficeConve
     })
 }
 
+/// Converts a PDF to an editable `.docx` natively in Rust by extracting page text into OOXML.
+pub fn pdf_to_docx_text_native(
+    input: &Path,
+    output_path: &Path,
+) -> AppResult<OfficeConversionResult> {
+    let doc = load_pdf(input)?;
+    let pages = doc.get_pages();
+    if pages.is_empty() {
+        return Err(AppError::Processing("document PDF sans page".into()));
+    }
+
+    let mut page_texts = Vec::with_capacity(pages.len());
+    for page_num in pages.keys() {
+        let text = doc.extract_text(&[*page_num]).unwrap_or_default();
+        page_texts.push(text);
+    }
+
+    write_text_docx(output_path, &page_texts)?;
+    let bytes = std::fs::metadata(output_path)?.len();
+    Ok(OfficeConversionResult {
+        output_path: output_path.to_string_lossy().to_string(),
+        output_bytes: bytes,
+        engine_used: "Moteur natif Rust (OOXML texte)".into(),
+        notes: Some(
+            "Extraction texte structurée par page. Pour préserver la mise en page complexe, utilisez LibreOffice ou le mode fidélité visuelle."
+                .into(),
+        ),
+    })
+}
+
+/// Converts a PDF to a visual-fidelity `.docx` by embedding rasterized `hayro` PNG pages in OOXML.
+pub fn pdf_to_docx_visual_native(
+    input: &Path,
+    output_path: &Path,
+    settings: &AppSettings,
+) -> AppResult<OfficeConversionResult> {
+    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "docx_vis")?;
+    let cancel = CancelToken::default();
+    let img_paths = pdf_to_images(input, ws.path(), "png", 144.0, "all", &cancel, |_, _| {})?;
+    if img_paths.is_empty() {
+        return Err(AppError::Processing("aucune page rendue".into()));
+    }
+
+    let file = File::create(output_path)?;
+    let mut zw = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default();
+
+    zw.start_file("[Content_Types].xml", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+    )?;
+
+    zw.start_file("_rels/.rels", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+    )?;
+
+    let mut rels_xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
+    );
+    let mut body_xml = String::new();
+
+    for (idx, img_path) in img_paths.iter().enumerate() {
+        let num = idx + 1;
+        let rid = format!("rIdImg{num}");
+        let media_name = format!("media/page_{num}.png");
+        let bytes = std::fs::read(img_path)?;
+        let (px_w, px_h) = image::image_dimensions(img_path).unwrap_or((1240, 1754));
+        // Fit within A4 width (~6.5 inches = 5943600 EMU) keeping aspect ratio
+        let cx: u64 = 5_943_600;
+        let cy: u64 = ((cx as f64) * (px_h as f64 / px_w.max(1) as f64)).round() as u64;
+
+        zw.start_file(format!("word/{media_name}"), opts)
+            .map_err(|e| AppError::Processing(e.to_string()))?;
+        zw.write_all(&bytes)?;
+
+        rels_xml.push_str(&format!(
+            "  <Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{media_name}\"/>\n"
+        ));
+
+        if idx > 0 {
+            body_xml.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\n");
+        }
+        body_xml.push_str(&format!(
+            "<w:p><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{num}\" name=\"Page {num}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{num}\" name=\"page_{num}.png\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>\n"
+        ));
+    }
+
+    rels_xml.push_str("</Relationships>");
+    zw.start_file("word/_rels/document.xml.rels", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(rels_xml.as_bytes())?;
+
+    let doc_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n<w:body>\n{body_xml}<w:sectPr/>\n</w:body>\n</w:document>"
+    );
+    zw.start_file("word/document.xml", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(doc_xml.as_bytes())?;
+    zw.finish()
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+
+    let out_bytes = std::fs::metadata(output_path)?.len();
+    Ok(OfficeConversionResult {
+        output_path: output_path.to_string_lossy().to_string(),
+        output_bytes: out_bytes,
+        engine_used: "Moteur natif Rust (hayro → DOCX fidélité visuelle)".into(),
+        notes: Some(
+            "Chaque page est rendue en image haute résolution et intégrée dans le document Word (texte non éditable)."
+                .into(),
+        ),
+    })
+}
+
+/// Converts a scanned PDF to an editable `.docx` via `hayro` rasterization + Tesseract OCR.
+pub fn pdf_to_docx_ocr(
+    input: &Path,
+    output_path: &Path,
+    settings: &AppSettings,
+) -> AppResult<OfficeConversionResult> {
+    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "docx_ocr")?;
+    let cancel = CancelToken::default();
+    let img_paths = pdf_to_images(input, ws.path(), "png", 200.0, "all", &cancel, |_, _| {})?;
+    let mut page_texts = Vec::with_capacity(img_paths.len());
+    for img in &img_paths {
+        let text = run_ocr(Path::new(img), "fra+eng", settings)?;
+        page_texts.push(text);
+    }
+    write_text_docx(output_path, &page_texts)?;
+    let bytes = std::fs::metadata(output_path)?.len();
+    Ok(OfficeConversionResult {
+        output_path: output_path.to_string_lossy().to_string(),
+        output_bytes: bytes,
+        engine_used: "hayro + Tesseract OCR → DOCX".into(),
+        notes: Some("Texte reconnu par OCR page par page.".into()),
+    })
+}
+
+fn write_text_docx(output_path: &Path, page_texts: &[String]) -> AppResult<()> {
+    let file = File::create(output_path)?;
+    let mut zw = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default();
+
+    zw.start_file("[Content_Types].xml", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+    )?;
+
+    zw.start_file("_rels/.rels", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+    )?;
+
+    let mut body = String::new();
+    for (idx, page) in page_texts.iter().enumerate() {
+        if idx > 0 {
+            body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\n");
+        }
+        for line in page.lines() {
+            let esc = line
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            body.push_str(&format!(
+                "<w:p><w:r><w:t xml:space=\"preserve\">{esc}</w:t></w:r></w:p>\n"
+            ));
+        }
+    }
+    let doc_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n<w:body>\n{body}<w:sectPr/>\n</w:body>\n</w:document>"
+    );
+    zw.start_file("word/document.xml", opts)
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    zw.write_all(doc_xml.as_bytes())?;
+    zw.finish()
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    Ok(())
+}
+
 /// Converts Office documents or PDFs via LibreOffice (`soffice --headless`) in an isolated profile dir.
 pub fn convert_via_libreoffice(
     input: &Path,
@@ -439,5 +646,23 @@ mod tests {
         let md_res = markdown_to_pdf_native(&md_in, &md_pdf).unwrap();
         assert!(md_res.output_bytes > 0);
         assert_eq!(inspect_pdf(&md_pdf).unwrap().page_count, 1);
+
+        let docx_txt = ws.child("out_text.docx");
+        let dt_res = pdf_to_docx_text_native(&md_pdf, &docx_txt).unwrap();
+        assert!(dt_res.output_bytes > 100);
+        let z1 = zip::ZipArchive::new(File::open(&docx_txt).unwrap()).unwrap();
+        assert!(z1
+            .file_names()
+            .any(|n| matches!(n, Ok(ref s) if s == "word/document.xml")));
+
+        let mut vis_settings = AppSettings::default_with_dirs(ws.path());
+        vis_settings.temp_dir = ws.path().to_string_lossy().to_string();
+        let docx_vis = ws.child("out_vis.docx");
+        let dv_res = pdf_to_docx_visual_native(&md_pdf, &docx_vis, &vis_settings).unwrap();
+        assert!(dv_res.output_bytes > 200);
+        let z2 = zip::ZipArchive::new(File::open(&docx_vis).unwrap()).unwrap();
+        assert!(z2
+            .file_names()
+            .any(|n| matches!(n, Ok(ref s) if s == "word/media/page_1.png")));
     }
 }

@@ -1,7 +1,8 @@
 use crate::errors::{AppError, AppResult};
 use crate::modules::office::{
     convert_via_libreoffice, csv_to_pdf_native, markdown_to_pdf_native, office_status,
-    pdf_to_csv_native, pdf_to_pdfa_gs, OfficeConversionResult, OfficeEnginesStatus,
+    pdf_to_csv_native, pdf_to_docx_ocr, pdf_to_docx_text_native, pdf_to_docx_visual_native,
+    pdf_to_pdfa_gs, OfficeConversionResult, OfficeEnginesStatus,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -46,7 +47,19 @@ pub async fn office_convert(
         "word_to_pdf" | "excel_to_pdf" | "ppt_to_pdf" => {
             convert_via_libreoffice(&in_path, &out, "pdf", &settings)
         }
-        "pdf_to_word" => convert_via_libreoffice(&in_path, &out, "docx", &settings),
+        "pdf_to_word" => match engine.as_str() {
+            "native" => pdf_to_docx_text_native(&in_path, &out),
+            "visual" => pdf_to_docx_visual_native(&in_path, &out, &settings),
+            "ocr" => pdf_to_docx_ocr(&in_path, &out, &settings),
+            "libreoffice" => convert_via_libreoffice(&in_path, &out, "docx", &settings),
+            _ => {
+                if office_status(&settings).libreoffice_available {
+                    convert_via_libreoffice(&in_path, &out, "docx", &settings)
+                } else {
+                    pdf_to_docx_text_native(&in_path, &out)
+                }
+            }
+        },
         "pdf_to_ppt" => convert_via_libreoffice(&in_path, &out, "pptx", &settings),
         "pdf_to_excel" => convert_via_libreoffice(&in_path, &out, "xlsx", &settings),
         other => Err(AppError::Validation(format!(

@@ -103,11 +103,13 @@
           </select>
         </label>
         <label class="field">
-          <span>Moteur</span>
+          <span>Moteur / Mode</span>
           <select class="select" bind:value={engine}>
             <option value="auto">Automatique (selon disponibilité)</option>
-            <option value="native">Moteur natif Rust (CSV ↔ PDF)</option>
-            <option value="libreoffice">LibreOffice Headless (fidélité)</option>
+            <option value="native">Mode modifiable — Moteur natif Rust</option>
+            <option value="visual">Mode fidélité visuelle — Pages rendues (PDF → Word)</option>
+            <option value="ocr">Mode OCR — Scans via Tesseract (PDF → Word)</option>
+            <option value="libreoffice">LibreOffice Headless (fidélité bureautique)</option>
           </select>
         </label>
       </div>

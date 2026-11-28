@@ -1,6 +1,7 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
   import { api, formatBackendError, type AppSettings } from '$lib/services/tauri';
+  import { open } from '@tauri-apps/plugin-dialog';
   import { onMount } from 'svelte';
   import {
     Save,
@@ -10,6 +11,7 @@
     AlertTriangle,
     HardDrive,
     Cpu,
+    FolderOpen,
   } from 'lucide-svelte';
 
   let draft = $state<AppSettings | null>(null);
@@ -47,6 +49,24 @@
       appStore.notify('error', 'Nettoyage impossible', formatBackendError(err));
     } finally {
       cleaning = false;
+    }
+  }
+
+  async function pickFolder(field: 'outputDir' | 'tempDir') {
+    if (!draft) return;
+    const chosen = await open({ directory: true, multiple: false });
+    if (typeof chosen === 'string') {
+      draft = { ...draft, [field]: chosen };
+    }
+  }
+
+  async function pickBinary(
+    field: 'ffmpegPath' | 'libreofficePath' | 'tectonicPath' | 'tesseractPath'
+  ) {
+    if (!draft) return;
+    const chosen = await open({ multiple: false });
+    if (typeof chosen === 'string') {
+      draft = { ...draft, [field]: chosen };
     }
   }
 </script>
@@ -93,12 +113,22 @@
 
           <label class="field span-2">
             <span>Dossier de sortie par défaut</span>
-            <input class="input" type="text" bind:value={draft.outputDir} />
+            <div class="input-with-btn">
+              <input class="input" type="text" bind:value={draft.outputDir} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickFolder('outputDir')}>
+                <FolderOpen size={14} /> Parcourir
+              </button>
+            </div>
           </label>
 
           <label class="field span-2">
             <span>Dossier temporaire isolé</span>
-            <input class="input" type="text" bind:value={draft.tempDir} />
+            <div class="input-with-btn">
+              <input class="input" type="text" bind:value={draft.tempDir} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickFolder('tempDir')}>
+                <FolderOpen size={14} /> Parcourir
+              </button>
+            </div>
           </label>
         </div>
       </section>
@@ -144,19 +174,39 @@
         <div class="form-grid">
           <label class="field">
             <span>FFmpeg</span>
-            <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.ffmpegPath} />
+            <div class="input-with-btn">
+              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.ffmpegPath} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickBinary('ffmpegPath')}>
+                <FolderOpen size={14} />
+              </button>
+            </div>
           </label>
           <label class="field">
             <span>LibreOffice (soffice)</span>
-            <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.libreofficePath} />
+            <div class="input-with-btn">
+              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.libreofficePath} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickBinary('libreofficePath')}>
+                <FolderOpen size={14} />
+              </button>
+            </div>
           </label>
           <label class="field">
             <span>Tectonic (LaTeX)</span>
-            <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.tectonicPath} />
+            <div class="input-with-btn">
+              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.tectonicPath} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickBinary('tectonicPath')}>
+                <FolderOpen size={14} />
+              </button>
+            </div>
           </label>
           <label class="field">
             <span>Tesseract OCR</span>
-            <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.tesseractPath} />
+            <div class="input-with-btn">
+              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.tesseractPath} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickBinary('tesseractPath')}>
+                <FolderOpen size={14} />
+              </button>
+            </div>
           </label>
         </div>
       </section>
@@ -304,6 +354,15 @@
 
   .span-2 {
     grid-column: 1 / -1;
+  }
+
+  .input-with-btn {
+    display: flex;
+    gap: 8px;
+  }
+
+  .input-with-btn .input {
+    flex: 1;
   }
 
   .checks {
