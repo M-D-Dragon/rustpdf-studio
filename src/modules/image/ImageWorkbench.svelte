@@ -4,12 +4,13 @@
   import { api, formatBackendError } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
-  import { ArrowLeft, Play, CheckCircle2 } from 'lucide-svelte';
+  import { ArrowLeft, Play, CheckCircle2, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
   let busy = $state(false);
   let resultText = $state<string | null>(null);
+  let lastOutputPath = $state<string | null>(null);
   let ocrResult = $state<string | null>(null);
 
   // Transform state
@@ -43,6 +44,7 @@
     }
     busy = true;
     resultText = null;
+    lastOutputPath = null;
     ocrResult = null;
     try {
       if (tool.id === 'image.transform') {
@@ -67,6 +69,7 @@
           saturation,
           sharpen,
         });
+        lastOutputPath = info.outputPath;
         resultText = `${info.width}x${info.height} px (${info.outputBytes} octets) → ${info.outputPath}`;
       } else if (tool.id === 'image.collage') {
         const out = await save({
@@ -75,6 +78,7 @@
         });
         if (!out) return;
         const info = await api.imageCollage(files, out, columns, cellWidth, spacingPx, [19, 22, 29]);
+        lastOutputPath = info.outputPath;
         resultText = `Collage ${info.width}x${info.height} px → ${info.outputPath}`;
       } else if (tool.id === 'image.ocr') {
         const out = await save({
@@ -83,6 +87,7 @@
         });
         if (!out) return;
         const info = await api.imageRemoveBg(files[0], out, bgTolerance);
+        lastOutputPath = info.outputPath;
         resultText = `Arrière-plan supprimé (PNG RGBA ${info.width}x${info.height}) → ${info.outputPath}`;
       }
       if (resultText) {
@@ -242,7 +247,15 @@
       </div>
 
       {#if resultText}
-        <div class="result-banner"><CheckCircle2 size={16} /> <span>{resultText}</span></div>
+        <div class="result-banner">
+          <CheckCircle2 size={16} />
+          <span style="flex:1">{resultText}</span>
+          {#if lastOutputPath}
+            <button type="button" class="btn btn-secondary btn-xs" onclick={() => api.revealInExplorer(lastOutputPath!)}>
+              <FolderOpen size={13} /> Ouvrir dossier
+            </button>
+          {/if}
+        </div>
       {/if}
       {#if ocrResult !== null}
         <pre class="ocr-out font-mono">{ocrResult || '(Aucun texte détecté)'}</pre>

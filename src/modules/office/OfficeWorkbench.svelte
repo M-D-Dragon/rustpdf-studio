@@ -5,7 +5,7 @@
   import { api, formatBackendError, type OfficeEnginesStatus } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
-  import { ArrowLeft, Play, CheckCircle2, AlertTriangle } from 'lucide-svelte';
+  import { ArrowLeft, Play, CheckCircle2, AlertTriangle, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
@@ -14,6 +14,7 @@
   let engine = $state('auto');
   let busy = $state(false);
   let resultMsg = $state<string | null>(null);
+  let lastOutputPath = $state<string | null>(null);
   let engineUsed = $state<string | null>(null);
   let notes = $state<string | null>(null);
 
@@ -45,10 +46,12 @@
     if (!out) return;
     busy = true;
     resultMsg = null;
+    lastOutputPath = null;
     engineUsed = null;
     notes = null;
     try {
       const res = await api.officeConvert(files[0], out, conversion, engine);
+      lastOutputPath = res.outputPath;
       resultMsg = `${res.outputPath} (${res.outputBytes} octets)`;
       engineUsed = res.engineUsed;
       notes = res.notes;
@@ -130,10 +133,15 @@
       {#if resultMsg}
         <div class="result-banner">
           <CheckCircle2 size={16} />
-          <div>
+          <div style="flex:1">
             <div>{resultMsg}</div>
             <div class="engine-note">Moteur utilisé : <strong>{engineUsed}</strong>{notes ? ` — ${notes}` : ''}</div>
           </div>
+          {#if lastOutputPath}
+            <button type="button" class="btn btn-secondary btn-xs" onclick={() => api.revealInExplorer(lastOutputPath!)}>
+              <FolderOpen size={13} /> Ouvrir dossier
+            </button>
+          {/if}
         </div>
       {/if}
     </div>

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { appStore } from '$lib/stores/app.svelte';
   import { api } from '$lib/services/tauri';
-  import { Clock, RefreshCw, Copy, Search } from 'lucide-svelte';
+  import { Clock, RefreshCw, Copy, Search, FolderOpen } from 'lucide-svelte';
 
   let tab = $state<'jobs' | 'files'>('jobs');
   let filter = $state('');
@@ -112,14 +112,24 @@
                 <td class="tabular-nums">{job.progress}%</td>
                 <td>
                   {#if job.outputPath}
-                    <button
-                      type="button"
-                      class="copy-btn font-mono"
-                      title={job.outputPath}
-                      onclick={() => copyPath(job.outputPath)}
-                    >
-                      <Copy size={12} /> {job.outputPath.split(/[/\\]/).pop()}
-                    </button>
+                    <div style="display:flex;gap:6px">
+                      <button
+                        type="button"
+                        class="copy-btn font-mono"
+                        title={job.outputPath}
+                        onclick={() => copyPath(job.outputPath)}
+                      >
+                        <Copy size={12} /> {job.outputPath.split(/[/\\]/).pop()}
+                      </button>
+                      <button
+                        type="button"
+                        class="copy-btn"
+                        title="Ouvrir dans l'explorateur"
+                        onclick={() => api.revealInExplorer(job.outputPath!)}
+                      >
+                        <FolderOpen size={12} />
+                      </button>
+                    </div>
                   {:else}
                     —
                   {/if}

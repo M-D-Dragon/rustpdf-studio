@@ -1,0 +1,38 @@
+# Feuille de route (Roadmap) — RustPDF Studio
+
+Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en priorisant la fiabilité locale, la sûreté mémoire, l’exécution hors ligne et la transparence des moteurs.
+
+---
+
+## v0.1.0 — Socle complet & Suite multi-domaines *(Accompli)*
+- **Fondation Tauri 2 + Svelte 5 + SQLite** : démarrage rapide sans chargement des moteurs lourds, registre de modules paresseux (`ModuleRegistry` + `import()` Vite), file de tâches bornée (`Semaphore` + `CancelToken`), thème sombre *Darkroom Precision Studio* & thème clair *Archival Paper*, palette globale `Ctrl+K`.
+- **PDF natif Rust (`lopdf` + `hayro`)** : fusion, division/extraction, réorganisation/suppression/rotation/rognage, compression FlateDecode + purge d'objets, filigrane/numéros/tampons image, métadonnées, export texte/Markdown/HTML, extraction d'images, PDF → Images (`hayro`), Images → PDF.
+- **Images (`image`)** : compression, conversion PNG/JPEG/WebP/BMP/TIFF, redimensionnement Lanczos3, recadrage, rotation/miroir, filtres, luminosité/contraste/saturation/netteté, collages en grille, détourage chromatique local, OCR Tesseract paresseux.
+- **Projets & Sauvegardes** : CRUD SQLite WAL, sauvegarde automatique, historique des versions + restauration, pièces jointes dédupliquées sur disque par empreinte SHA-256.
+- **Audio & Vidéo (`FFmpeg` / `FFprobe`)** : inspection codecs, conversion, découpe, fusion, normalisation `loudnorm`, compression CRF, extraction frames, GIF 2 passes avec palette.
+- **Office** : `CSV ↔ PDF` et `Markdown/Texte → PDF` natifs Rust, `PDF → DOCX` multi-modes (OOXML texte natif, fidélité visuelle `hayro`, OCR Tesseract, LibreOffice Headless), `PDF → PDF/A-2b` via Ghostscript.
+- **LaTeX Studio** : éditeur CodeMirror 6 (`stex`), 12 modèles complets, aperçu structuré live + aperçu PDF compilé, compilation isolée (`-no-shell-escape`, `openin_any=p`) via Tectonic/MiKTeX/TeX Live.
+- **Sécurité & Packaging** : anti path-traversal, anti ZIP-Slip, permissions Tauri minimales, installateurs Windows `.msi` et NSIS `-setup.exe`.
+
+---
+
+## v0.2.0 — Ergonomie Visuelle & Flux Bureau *(Implémenté)*
+- **Grille de vignettes PDF interactives** dans *Réorganiser, Pivoter & Rogner* : rendu paresseux des pages via `hayro` avec rotation visuelle en direct.
+- **Ouverture directe dans l’Explorateur** (`reveal_in_explorer`) : bouton natif sécurisé (sans shell) depuis les résultats PDF et l’historique des tâches.
+- **Traduction dynamique FR / EN** : prise en charge réelle du paramètre `language` sur la navigation, la barre d’état et le tableau de bord.
+- **Routage unifié** : accès direct à *Mes Projets* depuis la palette `Ctrl+K` et le catalogue.
+
+---
+
+## v0.3.0 — Sécurité PDF Avancée & Traitement par Lots *(Prochaine étape)*
+- **Protection & Signature PDF** : chiffrement AES/RC4 par mot de passe, déverrouillage de PDF protégés, et signature visuelle/certificat.
+- **Censure (Redaction) physique réelle** : suppression définitive du texte et des objets sous-jacents dans les zones sélectionnées (et non simple masquage visuel).
+- **Traitement par lots (Batch Queue)** : glisser-déposer d’un dossier complet vers les pipelines Compression PDF, Conversion Images ou FFmpeg avec rapport consolidé.
+- **Détourage IA optionnel** : intégration paresseuse d’un runtime ONNX local (U²-Net) téléchargé uniquement sur consentement explicite de l’utilisateur, jamais au démarrage.
+
+---
+
+## v1.0.0 — Consolidation Multi-OS & Distribution
+- **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
+- **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.
+- **Éditeur PDF interactif avancé** : annotations vectorielles, surlignage et édition de champs de formulaires AcroForm.

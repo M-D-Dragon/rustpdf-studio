@@ -4,12 +4,13 @@
   import { api, formatBackendError, type MediaInfo } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
-  import { ArrowLeft, Play, CheckCircle2, Info } from 'lucide-svelte';
+  import { ArrowLeft, Play, CheckCircle2, Info, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
   let busy = $state(false);
   let resultText = $state<string | null>(null);
+  let lastOutputPath = $state<string | null>(null);
   let mediaInfo = $state<MediaInfo | null>(null);
 
   // Audio opts
@@ -45,6 +46,7 @@
     }
     busy = true;
     resultText = null;
+    lastOutputPath = null;
     try {
       if (tool.id === 'media.audio') {
         const ext = audioFormat;
@@ -61,6 +63,7 @@
           durationSec: durationSec > 0 ? durationSec : null,
           volumeFactor: audioOp === 'volume' ? volumeFactor : null,
         });
+        lastOutputPath = res;
         resultText = `Piste exportée → ${res}`;
       } else {
         if (videoOp === 'frames') {
@@ -71,6 +74,7 @@
             outputFormat: 'png',
             fps,
           });
+          lastOutputPath = list[0] ?? dir;
           resultText = `${list.length} frame(s) PNG extraite(s) dans ${dir}`;
         } else {
           const ext = videoOp === 'gif' ? 'gif' : videoOp === 'extract_audio' ? 'mp3' : videoFormat;
@@ -88,6 +92,7 @@
             targetHeight,
             fps,
           });
+          lastOutputPath = list[0];
           resultText = `Sortie générée → ${list[0]}`;
         }
       }
@@ -248,7 +253,15 @@
       </div>
 
       {#if resultText}
-        <div class="result-banner"><CheckCircle2 size={16} /> <span>{resultText}</span></div>
+        <div class="result-banner">
+          <CheckCircle2 size={16} />
+          <span style="flex:1">{resultText}</span>
+          {#if lastOutputPath}
+            <button type="button" class="btn btn-secondary btn-xs" onclick={() => api.revealInExplorer(lastOutputPath!)}>
+              <FolderOpen size={13} /> Ouvrir dossier
+            </button>
+          {/if}
+        </div>
       {/if}
     </div>
   </div>

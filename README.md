@@ -40,6 +40,7 @@ rustpdf-studio/
 │   ├── stores/app.svelte.ts         # État réactif Svelte 5
 │   └── styles/                      # Design system Darkroom Precision Studio (thèmes sombre & clair)
 ├── docs/ARCHITECTURE.md
+├── docs/ROADMAP.md
 └── README.md
 ```
 

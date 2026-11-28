@@ -331,6 +331,7 @@ export const api = {
   listJobs: (limit?: number) => invoke<JobRecord[]>('list_jobs', { limit }),
   cancelJob: (jobId: string) => invoke<boolean>('cancel_job', { jobId }),
   cleanTempDir: () => invoke<number>('clean_temp_dir'),
+  revealInExplorer: (path: string) => invoke<void>('reveal_in_explorer', { path }),
   onJobUpdate: (cb: (job: JobRecord) => void): Promise<UnlistenFn> =>
     listen<JobRecord>('job://update', (event) => cb(event.payload)),
 

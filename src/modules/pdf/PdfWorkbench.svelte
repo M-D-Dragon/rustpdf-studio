@@ -9,12 +9,13 @@
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
-  import { ArrowLeft, Play, CheckCircle2, RotateCw, Trash2 } from 'lucide-svelte';
+  import { ArrowLeft, Play, CheckCircle2, RotateCw, Trash2, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
   let busy = $state(false);
   let resultText = $state<string | null>(null);
+  let lastOutputPath = $state<string | null>(null);
   let previewText = $state<string | null>(null);
 
   // Split options
@@ -25,6 +26,7 @@
   let inspection = $state<PdfInspection | null>(null);
   let previewPageNum = $state(1);
   let previewImageUrl = $state<string | null>(null);
+  let pageThumbs = $state<Record<number, string>>({});
   let pageOrder = $state<number[]>([]);
   let rotations = $state<Record<number, number>>({});
   let cropMargin = $state(0);
@@ -67,8 +69,10 @@
 
   async function onFilesChanged(next: string[]) {
     resultText = null;
+    lastOutputPath = null;
     previewText = null;
     previewImageUrl = null;
+    pageThumbs = {};
     if (!next.length) {
       inspection = null;
       return;
@@ -82,9 +86,25 @@
         meta = { ...info.metadata };
         if (info.pageCount > 0) {
           void loadPreview(next[0], 1);
+          if (tool?.id === 'pdf.organize') {
+            void loadOrganizeThumbnails(next[0], info.pageCount);
+          }
         }
       } catch (err) {
         appStore.notify('error', 'Inspection PDF échouée', formatBackendError(err));
+      }
+    }
+  }
+
+  async function loadOrganizeThumbnails(path: string, total: number) {
+    const cap = Math.min(total, 24);
+    for (let p = 1; p <= cap; p++) {
+      if (files[0] !== path) break;
+      try {
+        const pv = await api.pdfPreviewPage(path, p, 72);
+        pageThumbs = { ...pageThumbs, [p]: pv.dataUrl };
+      } catch {
+        break;
       }
     }
   }
@@ -133,6 +153,7 @@
     }
     busy = true;
     resultText = null;
+    lastOutputPath = null;
     previewText = null;
     try {
       switch (tool.id) {
@@ -140,6 +161,7 @@
           const out = await pickOutputFile('fusion.pdf', 'pdf');
           if (!out) break;
           const r = await api.pdfMerge(files, out);
+          lastOutputPath = r.outputPath;
           resultText = `${r.pageCount} pages fusionnées → ${r.outputPath}`;
           break;
         }
@@ -147,6 +169,7 @@
           const dir = await pickOutputDir();
           if (!dir) break;
           const list = await api.pdfSplit(files[0], dir, splitMode, pageSpec);
+          lastOutputPath = list[0] ?? dir;
           resultText = `${list.length} fichier(s) PDF créé(s) dans ${dir}`;
           break;
         }
@@ -156,6 +179,7 @@
           const crop: [number, number, number, number] | null =
             cropMargin > 0 ? [cropMargin, cropMargin, cropMargin, cropMargin] : null;
           const r = await api.pdfOrganize(files[0], out, pageOrder, rotations, crop);
+          lastOutputPath = r.outputPath;
           resultText = `Document mis à jour (${r.pageCount} pages) → ${r.outputPath}`;
           break;
         }
@@ -163,6 +187,7 @@
           const out = await pickOutputFile('compresse.pdf', 'pdf');
           if (!out) break;
           const r = await api.pdfCompress(files[0], out);
+          lastOutputPath = r.outputPath;
           resultText = `Gain ${r.savedPercent}% (${r.originalBytes} → ${r.compressedBytes} octets, ${r.prunedObjects} objets purgés) → ${r.outputPath}`;
           break;
         }
@@ -177,6 +202,7 @@
             customText: customText || null,
             imagePath: stampImagePath,
           });
+          lastOutputPath = r.outputPath;
           resultText = `PDF annoté enregistré → ${r.outputPath}`;
           break;
         }
@@ -184,6 +210,7 @@
           const dir = await pickOutputDir();
           if (!dir) break;
           const list = await api.pdfToImages(files[0], dir, imgFormat, dpi, pageSpec);
+          lastOutputPath = list[0] ?? dir;
           resultText = `${list.length} image(s) exportée(s) en ${imgFormat.toUpperCase()} (${dpi} DPI) dans ${dir}`;
           break;
         }
@@ -191,6 +218,7 @@
           const out = await pickOutputFile('images.pdf', 'pdf');
           if (!out) break;
           const r = await api.imagesToPdf(files, out, pageMode, marginPt);
+          lastOutputPath = r.outputPath;
           resultText = `PDF de ${r.pageCount} page(s) créé → ${r.outputPath}`;
           break;
         }
@@ -198,6 +226,7 @@
           const out = await pickOutputFile('metadata.pdf', 'pdf');
           if (!out) break;
           const r = await api.pdfUpdateMetadata(files[0], out, meta, stripMeta);
+          lastOutputPath = r.outputPath;
           resultText = stripMeta
             ? `Métadonnées supprimées → ${r.outputPath}`
             : `Métadonnées mises à jour → ${r.outputPath}`;
@@ -315,16 +344,27 @@
         <div class="pages-list">
           {#each pageOrder as p, i (p + '-' + i)}
             <div class="page-chip">
-              <span class="tabular-nums">Page {p} ({rotations[p] ?? 0}°)</span>
-              <div class="chip-actions">
-                <button type="button" class="mini" onclick={() => movePage(i, -1)}>↑</button>
-                <button type="button" class="mini" onclick={() => movePage(i, 1)}>↓</button>
-                <button type="button" class="mini" title="Pivoter +90°" onclick={() => rotatePage(p)}>
-                  <RotateCw size={12} />
-                </button>
-                <button type="button" class="mini danger" title="Supprimer" onclick={() => removePage(i)}>
-                  <Trash2 size={12} />
-                </button>
+              {#if pageThumbs[p]}
+                <div class="page-thumb-wrap">
+                  <img
+                    src={pageThumbs[p]}
+                    alt="Page {p}"
+                    style="transform: rotate({rotations[p] ?? 0}deg)"
+                  />
+                </div>
+              {/if}
+              <div class="page-chip-foot">
+                <span class="tabular-nums">P.{p} ({rotations[p] ?? 0}°)</span>
+                <div class="chip-actions">
+                  <button type="button" class="mini" onclick={() => movePage(i, -1)}>↑</button>
+                  <button type="button" class="mini" onclick={() => movePage(i, 1)}>↓</button>
+                  <button type="button" class="mini" title="Pivoter +90°" onclick={() => rotatePage(p)}>
+                    <RotateCw size={12} />
+                  </button>
+                  <button type="button" class="mini danger" title="Supprimer" onclick={() => removePage(i)}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
               </div>
             </div>
           {/each}
@@ -434,7 +474,16 @@
       {#if resultText}
         <div class="result-banner">
           <CheckCircle2 size={16} />
-          <span>{resultText}</span>
+          <span style="flex:1">{resultText}</span>
+          {#if lastOutputPath}
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              onclick={() => api.revealInExplorer(lastOutputPath!)}
+            >
+              <FolderOpen size={13} /> Ouvrir dossier
+            </button>
+          {/if}
         </div>
       {/if}
 
@@ -532,13 +581,35 @@
 
   .page-chip {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    gap: 8px;
     padding: 8px 10px;
     border-radius: var(--radius-sm);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     font-size: 12.5px;
+  }
+
+  .page-thumb-wrap {
+    height: 112px;
+    display: grid;
+    place-items: center;
+    background: var(--bg-input);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  .page-thumb-wrap img {
+    max-height: 100px;
+    max-width: 100%;
+    transition: transform var(--transition-fast);
+    background: #fff;
+  }
+
+  .page-chip-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
 
   .chip-actions {

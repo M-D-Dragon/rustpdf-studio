@@ -48,6 +48,7 @@ pub fn run() {
             commands::list_jobs,
             commands::cancel_job,
             commands::clean_temp_dir,
+            commands::reveal_in_explorer,
             commands::pdf::pdf_merge,
             commands::pdf::pdf_split,
             commands::pdf::pdf_organize,

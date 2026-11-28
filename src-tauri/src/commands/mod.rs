@@ -115,3 +115,45 @@ pub fn clean_temp_dir(state: State<'_, AppState>) -> AppResult<usize> {
     let tmp = PathBuf::from(&settings.temp_dir);
     cleanup_orphan_temp_dirs(&tmp)
 }
+
+#[tauri::command]
+pub fn reveal_in_explorer(path: String, state: State<'_, AppState>) -> AppResult<()> {
+    let settings = state.current_settings();
+    let canonical = if std::path::Path::new(&path).is_dir() {
+        PathValidator::validate_existing_dir(&path)?
+    } else {
+        PathValidator::validate_existing_file(&path, settings.max_file_size_mb.max(4096))?
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if canonical.is_file() {
+            cmd.arg(format!("/select,{}", canonical.to_string_lossy()));
+        } else {
+            cmd.arg(&canonical);
+        }
+        cmd.spawn()?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if canonical.is_file() {
+            cmd.arg("-R");
+        }
+        cmd.arg(&canonical).spawn()?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let target = if canonical.is_file() {
+            canonical.parent().unwrap_or(&canonical)
+        } else {
+            &canonical
+        };
+        std::process::Command::new("xdg-open").arg(target).spawn()?;
+    }
+
+    Ok(())
+}
