@@ -1,11 +1,12 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::image::{
-    build_collage, process_image, remove_background_chroma, run_ocr, CollageOptions,
-    ImageOutputInfo, ImageTransformOptions,
+    build_collage, estimate_image, process_image, remove_background_chroma, run_ocr,
+    CollageOptions, ImageEstimate, ImageOutputInfo, ImageTransformOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
+use crate::storage::{commit_output_replacing, sibling_output_path, TempWorkspace};
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
@@ -19,9 +20,43 @@ fn record_img_recent(state: &AppState, tool_id: &str, path: &str, bytes: u64) {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn image_estimate(
+    input: String,
+    format: String,
+    quality: u8,
+    resize_width: Option<u32>,
+    resize_height: Option<u32>,
+    keep_aspect: bool,
+    rotate_deg: u16,
+    state: State<'_, AppState>,
+) -> AppResult<ImageEstimate> {
+    let settings = state.current_settings();
+    let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(
+        &in_path,
+        &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
+    )?;
+    tokio::task::spawn_blocking(move || {
+        estimate_image(
+            &in_path,
+            &format,
+            quality,
+            resize_width,
+            resize_height,
+            keep_aspect,
+            rotate_deg,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn image_process(
     input: String,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     options: ImageTransformOptions,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -32,7 +67,25 @@ pub async fn image_process(
         &in_path,
         &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
     )?;
-    let out = PathValidator::validate_output_path(&output_path)?;
+
+    let replace = replace_original.unwrap_or(false);
+    let final_out = if replace {
+        sibling_output_path(&in_path, &options.output_format)?
+    } else {
+        let raw = output_path
+            .as_deref()
+            .ok_or_else(|| AppError::Validation("chemin de sortie manquant".into()))?;
+        PathValidator::validate_output_path(raw)?
+    };
+    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "img_rep")?;
+    let work_out = if replace {
+        ws.child(&format!(
+            "output.{}",
+            options.output_format.trim_start_matches('.')
+        ))
+    } else {
+        final_out.clone()
+    };
 
     let (job, _token) = state
         .jobs
@@ -52,12 +105,19 @@ pub async fn image_process(
         },
     );
 
-    let res = tokio::task::spawn_blocking(move || process_image(&in_path, &out, &options))
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
+    let res = tokio::task::spawn_blocking(move || process_image(&in_clone, &work_clone, &options))
         .await
         .map_err(|e| AppError::Processing(e.to_string()))?;
 
     match res {
-        Ok(info) => {
+        Ok(mut info) => {
+            if replace {
+                let final_bytes = commit_output_replacing(&work_out, &in_path, &final_out, true)?;
+                info.output_bytes = final_bytes;
+                info.output_path = final_out.to_string_lossy().to_string();
+            }
             jobs.update_progress(
                 Some(&app),
                 &job.id,
@@ -178,19 +238,44 @@ pub async fn image_collage(
 #[tauri::command]
 pub async fn image_remove_bg(
     input: String,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     tolerance: f32,
     state: State<'_, AppState>,
 ) -> AppResult<ImageOutputInfo> {
     let settings = state.current_settings();
     let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
     PathValidator::check_extension(&in_path, &["png", "jpg", "jpeg", "webp", "bmp"])?;
-    let out = PathValidator::validate_output_path(&output_path)?;
 
-    let info =
-        tokio::task::spawn_blocking(move || remove_background_chroma(&in_path, &out, tolerance))
-            .await
-            .map_err(|e| AppError::Processing(e.to_string()))??;
+    let replace = replace_original.unwrap_or(false);
+    let final_out = if replace {
+        sibling_output_path(&in_path, "png")?
+    } else {
+        let raw = output_path
+            .as_deref()
+            .ok_or_else(|| AppError::Validation("chemin de sortie manquant".into()))?;
+        PathValidator::validate_output_path(raw)?
+    };
+    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "bg_rep")?;
+    let work_out = if replace {
+        ws.child("output.png")
+    } else {
+        final_out.clone()
+    };
+
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
+    let mut info = tokio::task::spawn_blocking(move || {
+        remove_background_chroma(&in_clone, &work_clone, tolerance)
+    })
+    .await
+    .map_err(|e| AppError::Processing(e.to_string()))??;
+
+    if replace {
+        let final_bytes = commit_output_replacing(&work_out, &in_path, &final_out, true)?;
+        info.output_bytes = final_bytes;
+        info.output_path = final_out.to_string_lossy().to_string();
+    }
     record_img_recent(&state, "image.ocr", &info.output_path, info.output_bytes);
     Ok(info)
 }

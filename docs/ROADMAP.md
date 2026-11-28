@@ -24,8 +24,16 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
-## v0.3.0 — Sécurité PDF Avancée & Traitement par Lots *(Prochaine étape)*
-- **Protection & Signature PDF** : chiffrement AES/RC4 par mot de passe, déverrouillage de PDF protégés, et signature visuelle/certificat.
+## v0.3.0 — Sécurité PDF, Aperçu avant validation & Médias illimités *(Accompli)*
+- **Protection & Déverrouillage PDF (`pdf.security`)** : chiffrement AES-128 natif (`lopdf` `V4` / `Aes128CryptFilter`) par mot de passe utilisateur/propriétaire, et déverrouillage de PDF protégés.
+- **Audio / Vidéo sans limite de taille** : levée du plafond de validation sur les commandes `FFmpeg` / `FFprobe` pour traiter des vidéos multi-Go, et prise en charge de `0 = illimité` dans *Paramètres > Performance*.
+- **Aperçu estimé avant validation** : estimation en temps réel des dimensions, pages/frames et fourchette de poids de sortie avant exécution dans les ateliers PDF, Images, Médias et Office.
+- **Remplacement direct sécurisé** : interrupteur booléen (`Remplacer le fichier d’origine directement`) écrivant d’abord dans un fichier temporaire validé avant de supprimer l’ancien fichier.
+
+---
+
+## v0.4.0 — Censure PDF, Lots & Détourage IA optionnel *(Prochaine étape)*
+- **Signature visuelle & certificat** : incrustation de signature certifiée PKCS#12.
 - **Censure (Redaction) physique réelle** : suppression définitive du texte et des objets sous-jacents dans les zones sélectionnées (et non simple masquage visuel).
 - **Traitement par lots (Batch Queue)** : glisser-déposer d’un dossier complet vers les pipelines Compression PDF, Conversion Images ou FFmpeg avec rapport consolidé.
 - **Détourage IA optionnel** : intégration paresseuse d’un runtime ONNX local (U²-Net) téléchargé uniquement sur consentement explicite de l’utilisateur, jamais au démarrage.

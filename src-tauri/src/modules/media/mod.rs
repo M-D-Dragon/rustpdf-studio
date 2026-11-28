@@ -12,6 +12,7 @@ use tokio::process::Command;
 #[serde(rename_all = "camelCase")]
 pub struct MediaInfo {
     pub file_name: String,
+    pub file_size: u64,
     pub format_name: String,
     pub duration_sec: f64,
     pub bit_rate: u64,
@@ -136,12 +137,15 @@ pub async fn probe_media(input: &Path, settings: &AppSettings) -> AppResult<Medi
         })
         .unwrap_or_default();
 
+    let file_size = std::fs::metadata(input)?.len();
+
     Ok(MediaInfo {
         file_name: input
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("media")
             .to_string(),
+        file_size,
         format_name,
         duration_sec,
         bit_rate,

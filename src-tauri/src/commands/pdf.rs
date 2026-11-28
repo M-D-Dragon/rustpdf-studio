@@ -1,18 +1,40 @@
-use crate::errors::AppResult;
+use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::pdf::convert;
 use crate::modules::pdf::inspect::{
     export_pdf_text, extract_pdf_images, inspect_pdf, update_metadata, PdfInspection, PdfMetadata,
 };
 use crate::modules::pdf::ops::{
-    compress_pdf, merge_pdfs, organize_pdf, split_pdf, stamp_pdf, CompressReport, StampOptions,
+    compress_pdf, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf, split_pdf, stamp_pdf,
+    unlock_pdf, CompressReport, PdfEstimate, StampOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
+use crate::storage::{commit_output_replacing, TempWorkspace};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
+
+fn resolve_pdf_target(
+    in_path: &Path,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
+    temp_dir: &str,
+) -> AppResult<(bool, Option<TempWorkspace>, PathBuf, PathBuf)> {
+    let replace = replace_original.unwrap_or(false);
+    if replace {
+        let ws = TempWorkspace::create(&PathBuf::from(temp_dir), "pdf_rep")?;
+        let work = ws.child("output.pdf");
+        Ok((true, Some(ws), work, in_path.to_path_buf()))
+    } else {
+        let raw = output_path
+            .as_deref()
+            .ok_or_else(|| AppError::Validation("chemin de sortie manquant".into()))?;
+        let out = PathValidator::validate_output_path(raw)?;
+        Ok((false, None, out.clone(), out))
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,9 +221,11 @@ pub async fn pdf_split(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn pdf_organize(
     input: String,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     page_order: Option<Vec<u32>>,
     rotations: BTreeMap<u32, i64>,
     crop_margins_pt: Option<[f32; 4]>,
@@ -211,7 +235,8 @@ pub async fn pdf_organize(
     let settings = state.current_settings();
     let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
     PathValidator::check_extension(&in_path, &["pdf"])?;
-    let out = PathValidator::validate_output_path(&output_path)?;
+    let (replace, _ws, work_out, final_out) =
+        resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
 
     let (job, token) = state
         .jobs
@@ -222,13 +247,14 @@ pub async fn pdf_organize(
     let app_clone = app.clone();
     let job_id = job.id.clone();
     let jobs_ref = jobs.clone();
-    let out_clone = out.clone();
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
     let page_count_hint = page_order.as_ref().map(|v| v.len() as u32).unwrap_or(0);
 
     let res = tokio::task::spawn_blocking(move || {
         organize_pdf(
-            &in_path,
-            &out_clone,
+            &in_clone,
+            &work_clone,
             page_order,
             rotations,
             crop_margins_pt,
@@ -249,11 +275,16 @@ pub async fn pdf_organize(
         )
     })
     .await
-    .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?;
+    .map_err(|e| AppError::Processing(e.to_string()))?;
 
-    let out_str = out.to_string_lossy().to_string();
+    let out_str = final_out.to_string_lossy().to_string();
     match res {
         Ok(bytes) => {
+            let final_bytes = if replace {
+                commit_output_replacing(&work_out, &in_path, &final_out, true)?
+            } else {
+                bytes
+            };
             jobs.update_progress(
                 Some(&app),
                 &job.id,
@@ -265,10 +296,10 @@ pub async fn pdf_organize(
                     error_message: None,
                 },
             );
-            record_output(&state, "pdf.organize", &out_str, bytes);
+            record_output(&state, "pdf.organize", &out_str, final_bytes);
             Ok(PdfFileResult {
                 output_path: out_str,
-                output_bytes: bytes,
+                output_bytes: final_bytes,
                 page_count: page_count_hint,
             })
         }
@@ -292,14 +323,16 @@ pub async fn pdf_organize(
 #[tauri::command]
 pub async fn pdf_compress(
     input: String,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<CompressReport> {
     let settings = state.current_settings();
     let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
     PathValidator::check_extension(&in_path, &["pdf"])?;
-    let out = PathValidator::validate_output_path(&output_path)?;
+    let (replace, _ws, work_out, final_out) =
+        resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
 
     let (job, _token) = state.jobs.register_job("pdf.compress", "Compression PDF");
     let jobs = state.jobs.clone();
@@ -308,9 +341,11 @@ pub async fn pdf_compress(
     let app_clone = app.clone();
     let job_id = job.id.clone();
     let jobs_ref = jobs.clone();
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        compress_pdf(&in_path, &out, |pct, msg| {
+        compress_pdf(&in_clone, &work_clone, |pct, msg| {
             jobs_ref.update_progress(
                 Some(&app_clone),
                 &job_id,
@@ -325,10 +360,15 @@ pub async fn pdf_compress(
         })
     })
     .await
-    .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?;
+    .map_err(|e| AppError::Processing(e.to_string()))?;
 
     match res {
-        Ok(report) => {
+        Ok(mut report) => {
+            if replace {
+                let final_bytes = commit_output_replacing(&work_out, &in_path, &final_out, true)?;
+                report.compressed_bytes = final_bytes;
+                report.output_path = final_out.to_string_lossy().to_string();
+            }
             jobs.update_progress(
                 Some(&app),
                 &job.id,
@@ -368,7 +408,8 @@ pub async fn pdf_compress(
 #[tauri::command]
 pub async fn pdf_stamp(
     input: String,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     mut options: StampOptions,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -376,7 +417,8 @@ pub async fn pdf_stamp(
     let settings = state.current_settings();
     let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
     PathValidator::check_extension(&in_path, &["pdf"])?;
-    let out = PathValidator::validate_output_path(&output_path)?;
+    let (replace, _ws, work_out, final_out) =
+        resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
 
     if let Some(ref img_p) = options.image_path {
         let valid_img = PathValidator::validate_existing_file(
@@ -396,10 +438,11 @@ pub async fn pdf_stamp(
     let app_clone = app.clone();
     let job_id = job.id.clone();
     let jobs_ref = jobs.clone();
-    let out_clone = out.clone();
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        stamp_pdf(&in_path, &out_clone, &options, &token, |pct, msg| {
+        stamp_pdf(&in_clone, &work_clone, &options, &token, |pct, msg| {
             jobs_ref.update_progress(
                 Some(&app_clone),
                 &job_id,
@@ -414,11 +457,16 @@ pub async fn pdf_stamp(
         })
     })
     .await
-    .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?;
+    .map_err(|e| AppError::Processing(e.to_string()))?;
 
-    let out_str = out.to_string_lossy().to_string();
+    let out_str = final_out.to_string_lossy().to_string();
     match res {
         Ok(bytes) => {
+            let final_bytes = if replace {
+                commit_output_replacing(&work_out, &in_path, &final_out, true)?
+            } else {
+                bytes
+            };
             jobs.update_progress(
                 Some(&app),
                 &job.id,
@@ -430,10 +478,10 @@ pub async fn pdf_stamp(
                     error_message: None,
                 },
             );
-            record_output(&state, "pdf.watermark", &out_str, bytes);
+            record_output(&state, "pdf.watermark", &out_str, final_bytes);
             Ok(PdfFileResult {
                 output_path: out_str,
-                output_bytes: bytes,
+                output_bytes: final_bytes,
                 page_count: 0,
             })
         }
@@ -461,13 +509,14 @@ pub async fn pdf_inspect(input: String, state: State<'_, AppState>) -> AppResult
     PathValidator::check_extension(&in_path, &["pdf"])?;
     tokio::task::spawn_blocking(move || inspect_pdf(&in_path))
         .await
-        .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?
+        .map_err(|e| AppError::Processing(e.to_string()))?
 }
 
 #[tauri::command]
 pub async fn pdf_update_metadata(
     input: String,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     metadata: PdfMetadata,
     strip_all: bool,
     state: State<'_, AppState>,
@@ -475,18 +524,120 @@ pub async fn pdf_update_metadata(
     let settings = state.current_settings();
     let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
     PathValidator::check_extension(&in_path, &["pdf"])?;
-    let out = PathValidator::validate_output_path(&output_path)?;
-    let out_clone = out.clone();
+    let (replace, _ws, work_out, final_out) =
+        resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
     let bytes = tokio::task::spawn_blocking(move || {
-        update_metadata(&in_path, &out_clone, &metadata, strip_all)
+        update_metadata(&in_clone, &work_clone, &metadata, strip_all)
     })
     .await
-    .map_err(|e| crate::errors::AppError::Processing(e.to_string()))??;
-    let out_str = out.to_string_lossy().to_string();
-    record_output(&state, "pdf.metadata", &out_str, bytes);
+    .map_err(|e| AppError::Processing(e.to_string()))??;
+    let final_bytes = if replace {
+        commit_output_replacing(&work_out, &in_path, &final_out, true)?
+    } else {
+        bytes
+    };
+    let out_str = final_out.to_string_lossy().to_string();
+    record_output(&state, "pdf.metadata", &out_str, final_bytes);
     Ok(PdfFileResult {
         output_path: out_str,
-        output_bytes: bytes,
+        output_bytes: final_bytes,
+        page_count: 0,
+    })
+}
+
+#[tauri::command]
+pub async fn pdf_estimate(
+    inputs: Vec<String>,
+    tool_id: String,
+    dpi: Option<f32>,
+    format: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<PdfEstimate> {
+    let settings = state.current_settings();
+    let mut validated = Vec::with_capacity(inputs.len());
+    for raw in &inputs {
+        validated.push(PathValidator::validate_existing_file(
+            raw,
+            settings.max_file_size_mb,
+        )?);
+    }
+    tokio::task::spawn_blocking(move || {
+        estimate_pdf(
+            &validated,
+            &tool_id,
+            dpi.unwrap_or(150.0),
+            format.as_deref().unwrap_or("png"),
+        )
+    })
+    .await
+    .map_err(|e| AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn pdf_protect(
+    input: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
+    user_password: String,
+    owner_password: String,
+    state: State<'_, AppState>,
+) -> AppResult<PdfFileResult> {
+    let settings = state.current_settings();
+    let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(&in_path, &["pdf"])?;
+    let (replace, _ws, work_out, final_out) =
+        resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        protect_pdf(&in_clone, &work_clone, &user_password, &owner_password)
+    })
+    .await
+    .map_err(|e| AppError::Processing(e.to_string()))??;
+    let final_bytes = if replace {
+        commit_output_replacing(&work_out, &in_path, &final_out, true)?
+    } else {
+        bytes
+    };
+    let out_str = final_out.to_string_lossy().to_string();
+    record_output(&state, "pdf.security", &out_str, final_bytes);
+    Ok(PdfFileResult {
+        output_path: out_str,
+        output_bytes: final_bytes,
+        page_count: 0,
+    })
+}
+
+#[tauri::command]
+pub async fn pdf_unlock(
+    input: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
+    password: String,
+    state: State<'_, AppState>,
+) -> AppResult<PdfFileResult> {
+    let settings = state.current_settings();
+    let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(&in_path, &["pdf"])?;
+    let (replace, _ws, work_out, final_out) =
+        resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
+    let in_clone = in_path.clone();
+    let work_clone = work_out.clone();
+    let bytes = tokio::task::spawn_blocking(move || unlock_pdf(&in_clone, &work_clone, &password))
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))??;
+    let final_bytes = if replace {
+        commit_output_replacing(&work_out, &in_path, &final_out, true)?
+    } else {
+        bytes
+    };
+    let out_str = final_out.to_string_lossy().to_string();
+    record_output(&state, "pdf.security", &out_str, final_bytes);
+    Ok(PdfFileResult {
+        output_path: out_str,
+        output_bytes: final_bytes,
         page_count: 0,
     })
 }

@@ -4,10 +4,13 @@ use super::{
 };
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
+use lopdf::encryption::crypt_filters::Aes128CryptFilter;
+use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{dictionary, Document, Object, ObjectId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -457,4 +460,169 @@ fn escape_pdf_str(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('(', "\\(")
         .replace(')', "\\)")
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfEstimate {
+    pub input_bytes: u64,
+    pub total_pages: u32,
+    pub estimated_min_bytes: u64,
+    pub estimated_max_bytes: u64,
+    pub summary: String,
+}
+
+/// Estimates output metrics (pages, resolution, size range) before the user runs an operation.
+pub fn estimate_pdf(
+    inputs: &[PathBuf],
+    tool_id: &str,
+    dpi: f32,
+    format: &str,
+) -> AppResult<PdfEstimate> {
+    let mut input_bytes: u64 = 0;
+    let mut total_pages: u32 = 0;
+    let mut uncompressed_streams: u64 = 0;
+    let mut first_box = [0.0f32, 0.0, 595.0, 842.0];
+
+    for (idx, p) in inputs.iter().enumerate() {
+        input_bytes = input_bytes.saturating_add(std::fs::metadata(p)?.len());
+        if tool_id == "pdf.from_images" {
+            total_pages += 1;
+            continue;
+        }
+        if let Ok(doc) = load_pdf(p) {
+            let pages = doc.get_pages();
+            total_pages += pages.len() as u32;
+            if idx == 0 {
+                if let Some(&first_id) = pages.values().next() {
+                    first_box = get_page_box(&doc, first_id);
+                }
+            }
+            if tool_id == "pdf.compress" {
+                for obj in doc.objects.values() {
+                    if let Object::Stream(s) = obj {
+                        if s.dict.get(b"Filter").is_err() {
+                            uncompressed_streams =
+                                uncompressed_streams.saturating_add(s.content.len() as u64);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (min_b, max_b, summary) = match tool_id {
+        "pdf.compress" => {
+            let saved_est = (uncompressed_streams as f64 * 0.55) as u64;
+            let min_est = input_bytes.saturating_sub(saved_est).max(input_bytes / 3);
+            let max_est = input_bytes.saturating_sub(saved_est / 2).max(min_est);
+            (
+                min_est,
+                max_est,
+                format!(
+                    "{total_pages} page(s) · {} Ko de flux non compressés détectés",
+                    uncompressed_streams / 1024
+                ),
+            )
+        }
+        "pdf.to_images" => {
+            let w_px = ((first_box[2] - first_box[0]).abs() * dpi / 72.0).round() as u32;
+            let h_px = ((first_box[3] - first_box[1]).abs() * dpi / 72.0).round() as u32;
+            let raw_px = (w_px as u64) * (h_px as u64) * 3;
+            let per_page = match format {
+                "jpg" | "jpeg" => (raw_px / 14).max(35_000),
+                "webp" => (raw_px / 18).max(25_000),
+                _ => (raw_px / 4).max(70_000),
+            };
+            let est = per_page.saturating_mul(total_pages.max(1) as u64);
+            (
+                (est as f64 * 0.65) as u64,
+                (est as f64 * 1.45) as u64,
+                format!("{total_pages} image(s) {format} ~{w_px}×{h_px} px à {dpi:.0} DPI"),
+            )
+        }
+        "pdf.merge" => (
+            (input_bytes as f64 * 0.92) as u64,
+            (input_bytes as f64 * 1.04) as u64,
+            format!("{} fichiers → {total_pages} pages au total", inputs.len()),
+        ),
+        "pdf.from_images" => (
+            (input_bytes as f64 * 0.85) as u64,
+            (input_bytes as f64 * 1.15) as u64,
+            format!("{total_pages} page(s) générées depuis vos images"),
+        ),
+        _ => (
+            (input_bytes as f64 * 0.90) as u64,
+            (input_bytes as f64 * 1.08) as u64,
+            format!("{total_pages} page(s) analysée(s)"),
+        ),
+    };
+
+    Ok(PdfEstimate {
+        input_bytes,
+        total_pages,
+        estimated_min_bytes: min_b,
+        estimated_max_bytes: max_b,
+        summary,
+    })
+}
+
+/// Encrypts a PDF with AES-128 using user and owner passwords.
+pub fn protect_pdf(
+    input: &Path,
+    output_path: &Path,
+    user_password: &str,
+    owner_password: &str,
+) -> AppResult<u64> {
+    if user_password.trim().is_empty() && owner_password.trim().is_empty() {
+        return Err(AppError::Validation(
+            "saisissez au moins un mot de passe".into(),
+        ));
+    }
+    let owner = if owner_password.trim().is_empty() {
+        user_password
+    } else {
+        owner_password
+    };
+    let mut doc = load_pdf(input)?;
+    if doc.trailer.get(b"ID").is_err() {
+        // PDF R3/R4 key derivation mixes the trailer /ID entry; generate one if missing.
+        let id_bytes = uuid::Uuid::new_v4().as_bytes().to_vec();
+        doc.trailer.set(
+            "ID",
+            Object::Array(vec![
+                Object::string_literal(id_bytes.clone()),
+                Object::string_literal(id_bytes),
+            ]),
+        );
+    }
+    let crypt_filters = BTreeMap::from([(
+        b"StdCF".to_vec(),
+        Arc::new(Aes128CryptFilter) as Arc<dyn lopdf::encryption::crypt_filters::CryptFilter>,
+    )]);
+    let state = EncryptionState::try_from(EncryptionVersion::V4 {
+        document: &doc,
+        encrypt_metadata: true,
+        crypt_filters,
+        stream_filter: b"StdCF".to_vec(),
+        string_filter: b"StdCF".to_vec(),
+        owner_password: owner,
+        user_password,
+        permissions: Permissions::PRINTABLE | Permissions::COPYABLE,
+    })
+    .map_err(|e| AppError::Processing(format!("initialisation chiffrement échouée : {e}")))?;
+
+    doc.encrypt(&state)
+        .map_err(|e| AppError::Processing(format!("chiffrement PDF échoué : {e}")))?;
+    save_pdf(&mut doc, output_path)
+}
+
+/// Decrypts an encrypted PDF using the provided password.
+pub fn unlock_pdf(input: &Path, output_path: &Path, password: &str) -> AppResult<u64> {
+    let mut doc = load_pdf(input)?;
+    if doc.is_encrypted() {
+        doc.decrypt(password)
+            .map_err(|e| AppError::Processing(format!("déverrouillage échoué : {e}")))?;
+    }
+    save_pdf(&mut doc, output_path)
 }

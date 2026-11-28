@@ -167,6 +167,29 @@ export interface PdfPreviewPage {
   dataUrl: string;
 }
 
+export interface PdfEstimate {
+  inputBytes: number;
+  totalPages: number;
+  estimatedMinBytes: number;
+  estimatedMaxBytes: number;
+  summary: string;
+}
+
+export interface ImageEstimate {
+  inputBytes: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  targetWidth: number;
+  targetHeight: number;
+  estimatedMinBytes: number;
+  estimatedMaxBytes: number;
+}
+
+export interface OfficeEstimate {
+  inputBytes: number;
+  detail: string;
+}
+
 export interface StampOptions {
   pageNumbers: boolean;
   numberPosition?: string | null;
@@ -249,6 +272,7 @@ export interface MediaStreamInfo {
 
 export interface MediaInfo {
   fileName: string;
+  fileSize: number;
   formatName: string;
   durationSec: number;
   bitRate: number;
@@ -342,29 +366,71 @@ export const api = {
     invoke<string[]>('pdf_split', { input, outputDir, mode, pageSpec }),
   pdfOrganize: (
     input: string,
-    outputPath: string,
+    outputPath: string | null,
     pageOrder: number[] | null,
     rotations: Record<number, number>,
-    cropMarginsPt: [number, number, number, number] | null
+    cropMarginsPt: [number, number, number, number] | null,
+    replaceOriginal = false
   ) =>
     invoke<PdfFileResult>('pdf_organize', {
       input,
       outputPath,
+      replaceOriginal,
       pageOrder,
       rotations,
       cropMarginsPt,
     }),
-  pdfCompress: (input: string, outputPath: string) =>
-    invoke<CompressReport>('pdf_compress', { input, outputPath }),
-  pdfStamp: (input: string, outputPath: string, options: StampOptions) =>
-    invoke<PdfFileResult>('pdf_stamp', { input, outputPath, options }),
+  pdfCompress: (input: string, outputPath: string | null, replaceOriginal = false) =>
+    invoke<CompressReport>('pdf_compress', { input, outputPath, replaceOriginal }),
+  pdfStamp: (
+    input: string,
+    outputPath: string | null,
+    options: StampOptions,
+    replaceOriginal = false
+  ) => invoke<PdfFileResult>('pdf_stamp', { input, outputPath, replaceOriginal, options }),
   pdfInspect: (input: string) => invoke<PdfInspection>('pdf_inspect', { input }),
   pdfUpdateMetadata: (
     input: string,
-    outputPath: string,
+    outputPath: string | null,
     metadata: PdfMetadata,
-    stripAll: boolean
-  ) => invoke<PdfFileResult>('pdf_update_metadata', { input, outputPath, metadata, stripAll }),
+    stripAll: boolean,
+    replaceOriginal = false
+  ) =>
+    invoke<PdfFileResult>('pdf_update_metadata', {
+      input,
+      outputPath,
+      replaceOriginal,
+      metadata,
+      stripAll,
+    }),
+  pdfEstimate: (inputs: string[], toolId: string, dpi?: number, format?: string) =>
+    invoke<PdfEstimate>('pdf_estimate', { inputs, toolId, dpi, format }),
+  pdfProtect: (
+    input: string,
+    outputPath: string | null,
+    userPassword: string,
+    ownerPassword: string,
+    replaceOriginal = false
+  ) =>
+    invoke<PdfFileResult>('pdf_protect', {
+      input,
+      outputPath,
+      replaceOriginal,
+      userPassword,
+      ownerPassword,
+    }),
+  pdfUnlock: (
+    input: string,
+    outputPath: string | null,
+    password: string,
+    replaceOriginal = false
+  ) =>
+    invoke<PdfFileResult>('pdf_unlock', {
+      input,
+      outputPath,
+      replaceOriginal,
+      password,
+    }),
   pdfExportText: (input: string, outputPath: string, format: string, pageSpec: string) =>
     invoke<PdfTextExportResult>('pdf_export_text', { input, outputPath, format, pageSpec }),
   pdfExtractImages: (input: string, outputDir: string) =>
@@ -386,8 +452,30 @@ export const api = {
   ) => invoke<PdfFileResult>('images_to_pdf', { inputs, outputPath, pageMode, marginPt }),
 
   // Phase 3: Image commands
-  imageProcess: (input: string, outputPath: string, options: ImageTransformOptions) =>
-    invoke<ImageOutputInfo>('image_process', { input, outputPath, options }),
+  imageEstimate: (
+    input: string,
+    format: string,
+    quality: number,
+    resizeWidth: number | null,
+    resizeHeight: number | null,
+    keepAspect: boolean,
+    rotateDeg: number
+  ) =>
+    invoke<ImageEstimate>('image_estimate', {
+      input,
+      format,
+      quality,
+      resizeWidth,
+      resizeHeight,
+      keepAspect,
+      rotateDeg,
+    }),
+  imageProcess: (
+    input: string,
+    outputPath: string | null,
+    options: ImageTransformOptions,
+    replaceOriginal = false
+  ) => invoke<ImageOutputInfo>('image_process', { input, outputPath, replaceOriginal, options }),
   imageCollage: (
     inputs: string[],
     outputPath: string,
@@ -401,8 +489,12 @@ export const api = {
       outputPath,
       options: { columns, cellWidth, spacingPx, bgRgb },
     }),
-  imageRemoveBg: (input: string, outputPath: string, tolerance: number) =>
-    invoke<ImageOutputInfo>('image_remove_bg', { input, outputPath, tolerance }),
+  imageRemoveBg: (
+    input: string,
+    outputPath: string | null,
+    tolerance: number,
+    replaceOriginal = false
+  ) => invoke<ImageOutputInfo>('image_remove_bg', { input, outputPath, replaceOriginal, tolerance }),
   imageOcr: (input: string, lang: string) =>
     invoke<string>('image_ocr', { input, lang }),
 
@@ -441,19 +533,37 @@ export const api = {
 
   // Phase 5: Audio & Video
   mediaProbe: (input: string) => invoke<MediaInfo>('media_probe', { input }),
-  audioProcess: (inputs: string[], outputPath: string, options: AudioOptions) =>
-    invoke<string>('audio_process', { inputs, outputPath, options }),
-  videoProcess: (input: string, outputPath: string, options: VideoOptions) =>
-    invoke<string[]>('video_process', { input, outputPath, options }),
+  audioProcess: (
+    inputs: string[],
+    outputPath: string | null,
+    options: AudioOptions,
+    replaceOriginal = false
+  ) => invoke<string>('audio_process', { inputs, outputPath, replaceOriginal, options }),
+  videoProcess: (
+    input: string,
+    outputPath: string | null,
+    options: VideoOptions,
+    replaceOriginal = false
+  ) => invoke<string[]>('video_process', { input, outputPath, replaceOriginal, options }),
 
   // Phase 6: Office
   officeGetStatus: () => invoke<OfficeEnginesStatus>('office_get_status'),
+  officeEstimate: (input: string, conversion: string) =>
+    invoke<OfficeEstimate>('office_estimate', { input, conversion }),
   officeConvert: (
     input: string,
-    outputPath: string,
+    outputPath: string | null,
     conversion: string,
-    engine: string
-  ) => invoke<OfficeConversionResult>('office_convert', { input, outputPath, conversion, engine }),
+    engine: string,
+    replaceOriginal = false
+  ) =>
+    invoke<OfficeConversionResult>('office_convert', {
+      input,
+      outputPath,
+      replaceOriginal,
+      conversion,
+      engine,
+    }),
 
   // Phase 7: LaTeX Studio
   latexStatus: () => invoke<LatexEngineStatus>('latex_status'),

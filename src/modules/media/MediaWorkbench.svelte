@@ -12,6 +12,7 @@
   let resultText = $state<string | null>(null);
   let lastOutputPath = $state<string | null>(null);
   let mediaInfo = $state<MediaInfo | null>(null);
+  let replaceOriginal = $state(false);
 
   // Audio opts
   let audioOp = $state('convert');
@@ -28,14 +29,106 @@
   let targetHeight = $state(720);
   let fps = $state(12);
 
+  function fmtBytes(b: number): string {
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} Ko`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} Mo`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} Go`;
+  }
+
+  let canReplaceInPlace = $derived(
+    tool?.id === 'media.audio'
+      ? audioOp !== 'merge'
+      : videoOp !== 'frames'
+  );
+
+  let estimate = $derived.by(() => {
+    if (!mediaInfo || !tool) return null;
+    const totalDur = mediaInfo.durationSec || 0;
+    const effDur =
+      durationSec > 0
+        ? Math.min(durationSec, Math.max(0, totalDur - startSec))
+        : Math.max(0, totalDur - startSec);
+    const ratioDur = totalDur > 0 ? effDur / totalDur : 1;
+    const baseBytes = mediaInfo.fileSize * ratioDur;
+
+    if (tool.id === 'media.audio') {
+      const est =
+        audioFormat === 'wav'
+          ? effDur * 44100 * 2 * 2
+          : (effDur * bitrate * 1000) / 8;
+      return {
+        summary: `${effDur.toFixed(1)}s · ${audioFormat.toUpperCase()} à ${bitrate} kbps`,
+        minBytes: est * 0.85,
+        maxBytes: est * 1.15,
+      };
+    }
+
+    const vStream = mediaInfo.streams.find((s) => s.codecType === 'video');
+    const srcW = vStream?.width ?? 1920;
+    const srcH = vStream?.height ?? 1080;
+
+    if (videoOp === 'frames') {
+      const count = Math.max(1, Math.ceil(effDur * fps));
+      return {
+        summary: `~${count} images PNG (${srcW}×${srcH} px à ${fps} FPS)`,
+        minBytes: count * 120_000,
+        maxBytes: count * 650_000,
+      };
+    }
+    if (videoOp === 'extract_audio') {
+      const est = (effDur * 192 * 1000) / 8;
+      return {
+        summary: `Piste audio MP3 (${effDur.toFixed(1)}s, 192 kbps)`,
+        minBytes: est * 0.85,
+        maxBytes: est * 1.15,
+      };
+    }
+    if (videoOp === 'gif') {
+      const estW = Math.round((srcW * targetHeight) / Math.max(1, srcH));
+      const frames = Math.max(1, Math.ceil(effDur * fps));
+      const est = frames * estW * targetHeight * 0.16;
+      return {
+        summary: `GIF ${estW}×${targetHeight} px · ${fps} FPS (~${frames} frames)`,
+        minBytes: est * 0.55,
+        maxBytes: est * 1.45,
+      };
+    }
+    if (videoOp === 'compress') {
+      // Lower CRF = higher quality/size; CRF 24 typically compresses heavily relative to high-bitrate sources
+      const factor = Math.pow(0.84, crf - 18);
+      const est = Math.max(baseBytes * 0.08, baseBytes * factor);
+      return {
+        summary: `H.264 CRF ${crf} · ${srcW}×${srcH} px · ${effDur.toFixed(1)}s`,
+        minBytes: est * 0.6,
+        maxBytes: Math.min(baseBytes, est * 1.45),
+      };
+    }
+    if (videoOp === 'resize') {
+      const estW = Math.round((srcW * targetHeight) / Math.max(1, srcH));
+      const scaleArea = (targetHeight * targetHeight) / Math.max(1, srcH * srcH);
+      const est = baseBytes * Math.min(1, Math.max(0.18, scaleArea));
+      return {
+        summary: `Résolution ${estW}×${targetHeight} px · ${effDur.toFixed(1)}s`,
+        minBytes: est * 0.65,
+        maxBytes: est * 1.35,
+      };
+    }
+    return {
+      summary: `${videoFormat.toUpperCase()} · ${srcW}×${srcH} px · ${effDur.toFixed(1)}s`,
+      minBytes: baseBytes * 0.75,
+      maxBytes: baseBytes * 1.15,
+    };
+  });
+
   async function onFilesChanged(next: string[]) {
     resultText = null;
+    lastOutputPath = null;
     mediaInfo = null;
     if (!next.length) return;
     try {
       mediaInfo = await api.mediaProbe(next[0]);
-    } catch {
-      // Optional probe
+    } catch (err) {
+      appStore.notify('warning', 'Inspection FFprobe impossible', formatBackendError(err));
     }
   }
 
@@ -47,53 +140,79 @@
     busy = true;
     resultText = null;
     lastOutputPath = null;
+    const useReplace = replaceOriginal && canReplaceInPlace;
     try {
       if (tool.id === 'media.audio') {
         const ext = audioFormat;
-        const out = await save({
-          defaultPath: `audio_traite.${ext}`,
-          filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-        });
-        if (!out) return;
-        const res = await api.audioProcess(files, out, {
-          operation: audioOp,
-          outputFormat: audioFormat,
-          bitrateKbps: bitrate,
-          startSec: startSec > 0 ? startSec : null,
-          durationSec: durationSec > 0 ? durationSec : null,
-          volumeFactor: audioOp === 'volume' ? volumeFactor : null,
-        });
+        let out: string | null = null;
+        if (!useReplace) {
+          out = await save({
+            defaultPath: `audio_traite.${ext}`,
+            filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+          });
+          if (!out) return;
+        }
+        const res = await api.audioProcess(
+          files,
+          out,
+          {
+            operation: audioOp,
+            outputFormat: audioFormat,
+            bitrateKbps: bitrate,
+            startSec: startSec > 0 ? startSec : null,
+            durationSec: durationSec > 0 ? durationSec : null,
+            volumeFactor: audioOp === 'volume' ? volumeFactor : null,
+          },
+          useReplace
+        );
         lastOutputPath = res;
-        resultText = `Piste exportée → ${res}`;
+        resultText = useReplace
+          ? `Fichier remplacé directement → ${res}`
+          : `Piste exportée → ${res}`;
       } else {
         if (videoOp === 'frames') {
           const dir = await open({ directory: true, multiple: false });
           if (typeof dir !== 'string') return;
-          const list = await api.videoProcess(files[0], dir, {
-            operation: 'frames',
-            outputFormat: 'png',
-            fps,
-          });
+          const list = await api.videoProcess(
+            files[0],
+            dir,
+            {
+              operation: 'frames',
+              outputFormat: 'png',
+              fps,
+            },
+            false
+          );
           lastOutputPath = list[0] ?? dir;
           resultText = `${list.length} frame(s) PNG extraite(s) dans ${dir}`;
         } else {
           const ext = videoOp === 'gif' ? 'gif' : videoOp === 'extract_audio' ? 'mp3' : videoFormat;
-          const out = await save({
-            defaultPath: `video_traitee.${ext}`,
-            filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-          });
-          if (!out) return;
-          const list = await api.videoProcess(files[0], out, {
-            operation: videoOp,
-            outputFormat: ext,
-            crf,
-            startSec: startSec > 0 ? startSec : null,
-            durationSec: durationSec > 0 ? durationSec : null,
-            targetHeight,
-            fps,
-          });
+          let out: string | null = null;
+          if (!useReplace) {
+            out = await save({
+              defaultPath: `video_traitee.${ext}`,
+              filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+            });
+            if (!out) return;
+          }
+          const list = await api.videoProcess(
+            files[0],
+            out,
+            {
+              operation: videoOp,
+              outputFormat: ext,
+              crf,
+              startSec: startSec > 0 ? startSec : null,
+              durationSec: durationSec > 0 ? durationSec : null,
+              targetHeight,
+              fps,
+            },
+            useReplace
+          );
           lastOutputPath = list[0];
-          resultText = `Sortie générée → ${list[0]}`;
+          resultText = useReplace
+            ? `Vidéo remplacée directement → ${list[0]}`
+            : `Sortie générée → ${list[0]}`;
         }
       }
       if (resultText) {
@@ -122,7 +241,7 @@
         </div>
       </div>
       <span class="badge {tool.availability === 'ready' ? 'badge-ready' : 'badge-missing'}">
-        {tool.availability === 'ready' ? 'FFmpeg prêt' : 'FFmpeg requis'}
+        {tool.availability === 'ready' ? 'FFmpeg prêt · Taille illimitée' : 'FFmpeg requis'}
       </span>
     </div>
 
@@ -133,7 +252,7 @@
         extensions={tool.id === 'media.audio'
           ? ['mp3', 'wav', 'flac', 'aac', 'ogg', 'opus', 'm4a', 'mp4', 'mkv', 'mov']
           : ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v']}
-        label={tool.id === 'media.audio' ? 'Sélectionner audio ou vidéo source' : 'Sélectionner une vidéo'}
+        label={tool.id === 'media.audio' ? 'Sélectionner audio ou vidéo source (sans limite de taille)' : 'Sélectionner une vidéo (sans limite de taille)'}
         onchanged={onFilesChanged}
       />
 
@@ -141,11 +260,11 @@
         <div class="probe-box">
           <Info size={15} />
           <div class="probe-text">
-            <strong>{mediaInfo.fileName}</strong> · {mediaInfo.formatName} ·
+            <strong>{mediaInfo.fileName}</strong> · <span class="tabular-nums">{fmtBytes(mediaInfo.fileSize)}</span> ·
             <span class="tabular-nums">{mediaInfo.durationSec.toFixed(1)}s</span> ·
             {#each mediaInfo.streams as s}
               <span class="stream-pill font-mono">
-                {s.codecType}: {s.codecName}{s.width ? ` (${s.width}x${s.height})` : ''}
+                {s.codecType}: {s.codecName}{s.width ? ` (${s.width}×${s.height})` : ''}
               </span>
             {/each}
           </div>
@@ -246,9 +365,32 @@
         </div>
       {/if}
 
+      {#if estimate && mediaInfo}
+        <div class="estimate-card">
+          <div class="estimate-head">
+            <span>Aperçu estimé avant validation</span>
+            <span class="tabular-nums">
+              {fmtBytes(mediaInfo.fileSize)} → ~{fmtBytes(estimate.minBytes)} – {fmtBytes(estimate.maxBytes)}
+            </span>
+          </div>
+          <div class="estimate-metrics">
+            <span>{estimate.summary}</span>
+          </div>
+        </div>
+      {/if}
+
+      {#if canReplaceInPlace}
+        <label class="replace-toggle" class:active={replaceOriginal}>
+          <input type="checkbox" bind:checked={replaceOriginal} />
+          <span>
+            <strong>Remplacer le fichier d’origine directement</strong> (supprime l’ancien fichier uniquement après validation complète)
+          </span>
+        </label>
+      {/if}
+
       <div class="wb-actions">
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>
-          <Play size={15} /> {busy ? 'Traitement FFmpeg...' : 'Exécuter'}
+          <Play size={15} /> {busy ? 'Traitement FFmpeg...' : 'Valider et exécuter'}
         </button>
       </div>
 

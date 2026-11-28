@@ -66,7 +66,9 @@ pub fn save_settings(
     mut new_settings: AppSettings,
     state: State<'_, AppState>,
 ) -> AppResult<AppSettings> {
-    new_settings.max_file_size_mb = new_settings.max_file_size_mb.clamp(16, 4096);
+    if new_settings.max_file_size_mb > 0 {
+        new_settings.max_file_size_mb = new_settings.max_file_size_mb.clamp(16, 16384);
+    }
     new_settings.max_concurrent_jobs = new_settings.max_concurrent_jobs.clamp(1, 8);
     new_settings.auto_save_interval_sec = new_settings.auto_save_interval_sec.clamp(5, 300);
 

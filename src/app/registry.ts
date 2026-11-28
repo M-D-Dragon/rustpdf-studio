@@ -18,6 +18,7 @@ const toolViewLoaders: Record<string, LazyViewLoader> = {
   'pdf.from_images': pdfLoader,
   'pdf.metadata': pdfLoader,
   'pdf.watermark': pdfLoader,
+  'pdf.security': pdfLoader,
   'image.transform': imageLoader,
   'image.collage': imageLoader,
   'image.ocr': imageLoader,

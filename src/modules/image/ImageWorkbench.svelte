@@ -1,7 +1,7 @@
 <script lang="ts">
   import { save } from '@tauri-apps/plugin-dialog';
   import { appStore } from '$lib/stores/app.svelte';
-  import { api, formatBackendError } from '$lib/services/tauri';
+  import { api, formatBackendError, type ImageEstimate } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import { ArrowLeft, Play, CheckCircle2, FolderOpen } from 'lucide-svelte';
@@ -12,6 +12,8 @@
   let resultText = $state<string | null>(null);
   let lastOutputPath = $state<string | null>(null);
   let ocrResult = $state<string | null>(null);
+  let replaceOriginal = $state(false);
+  let estimate = $state<ImageEstimate | null>(null);
 
   // Transform state
   let outputFormat = $state('webp');
@@ -37,6 +39,42 @@
   let ocrLang = $state('fra+eng');
   let bgTolerance = $state(38);
 
+  let canReplaceInPlace = $derived(
+    tool?.id === 'image.transform' || tool?.id === 'image.ocr'
+  );
+
+  function fmtBytes(b: number): string {
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} Ko`;
+    return `${(b / (1024 * 1024)).toFixed(1)} Mo`;
+  }
+
+  $effect(() => {
+    const src = files[0];
+    const id = tool?.id;
+    const fmt = id === 'image.ocr' ? 'png' : outputFormat;
+    const q = id === 'image.ocr' ? 90 : quality;
+    const rw = id === 'image.transform' ? (resizeWidth || null) : null;
+    const rh = id === 'image.transform' ? (resizeHeight || null) : null;
+    const ka = id === 'image.transform' ? keepAspect : true;
+    const rot = id === 'image.transform' ? rotateDeg : 0;
+    if (!src || (id !== 'image.transform' && id !== 'image.ocr')) {
+      estimate = null;
+      return;
+    }
+    let cancelled = false;
+    api
+      .imageEstimate(src, fmt, q, rw, rh, ka, rot)
+      .then((res) => {
+        if (!cancelled) estimate = res;
+      })
+      .catch(() => {
+        if (!cancelled) estimate = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
   async function run() {
     if (!tool || files.length === 0) {
       appStore.notify('warning', 'Sélectionnez au moins une image');
@@ -46,31 +84,42 @@
     resultText = null;
     lastOutputPath = null;
     ocrResult = null;
+    const useReplace = replaceOriginal && canReplaceInPlace;
     try {
       if (tool.id === 'image.transform') {
-        const out = await save({
-          defaultPath: `image_traitee.${outputFormat}`,
-          filters: [{ name: outputFormat.toUpperCase(), extensions: [outputFormat] }],
-        });
-        if (!out) return;
-        const info = await api.imageProcess(files[0], out, {
-          outputFormat,
-          quality,
-          resizeWidth: resizeWidth || null,
-          resizeHeight: resizeHeight || null,
-          keepAspect,
-          crop: null,
-          rotateDeg,
-          flipHorizontal: flipH,
-          flipVertical: flipV,
-          filter,
-          brightness,
-          contrast,
-          saturation,
-          sharpen,
-        });
+        let out: string | null = null;
+        if (!useReplace) {
+          out = await save({
+            defaultPath: `image_traitee.${outputFormat}`,
+            filters: [{ name: outputFormat.toUpperCase(), extensions: [outputFormat] }],
+          });
+          if (!out) return;
+        }
+        const info = await api.imageProcess(
+          files[0],
+          out,
+          {
+            outputFormat,
+            quality,
+            resizeWidth: resizeWidth || null,
+            resizeHeight: resizeHeight || null,
+            keepAspect,
+            crop: null,
+            rotateDeg,
+            flipHorizontal: flipH,
+            flipVertical: flipV,
+            filter,
+            brightness,
+            contrast,
+            saturation,
+            sharpen,
+          },
+          useReplace
+        );
         lastOutputPath = info.outputPath;
-        resultText = `${info.width}x${info.height} px (${info.outputBytes} octets) → ${info.outputPath}`;
+        resultText = useReplace
+          ? `Image remplacée directement (${info.width}×${info.height} px, ${fmtBytes(info.outputBytes)}) → ${info.outputPath}`
+          : `${info.width}x${info.height} px (${info.outputBytes} octets) → ${info.outputPath}`;
       } else if (tool.id === 'image.collage') {
         const out = await save({
           defaultPath: 'collage.png',
@@ -81,14 +130,19 @@
         lastOutputPath = info.outputPath;
         resultText = `Collage ${info.width}x${info.height} px → ${info.outputPath}`;
       } else if (tool.id === 'image.ocr') {
-        const out = await save({
-          defaultPath: 'detourage.png',
-          filters: [{ name: 'PNG Transparent', extensions: ['png'] }],
-        });
-        if (!out) return;
-        const info = await api.imageRemoveBg(files[0], out, bgTolerance);
+        let out: string | null = null;
+        if (!useReplace) {
+          out = await save({
+            defaultPath: 'detourage.png',
+            filters: [{ name: 'PNG Transparent', extensions: ['png'] }],
+          });
+          if (!out) return;
+        }
+        const info = await api.imageRemoveBg(files[0], out, bgTolerance, useReplace);
         lastOutputPath = info.outputPath;
-        resultText = `Arrière-plan supprimé (PNG RGBA ${info.width}x${info.height}) → ${info.outputPath}`;
+        resultText = useReplace
+          ? `Image détourée et remplacée (PNG RGBA ${info.width}×${info.height}) → ${info.outputPath}`
+          : `Arrière-plan supprimé (PNG RGBA ${info.width}x${info.height}) → ${info.outputPath}`;
       }
       if (resultText) {
         appStore.notify('success', 'Traitement image terminé', resultText);
@@ -235,6 +289,46 @@
         </div>
       {/if}
 
+      {#if estimate}
+        <div class="estimate-card">
+          <div class="estimate-head">
+            <span>Aperçu estimé avant validation</span>
+            <span class="tabular-nums">
+              {fmtBytes(estimate.inputBytes)} → ~{fmtBytes(estimate.estimatedMinBytes)} – {fmtBytes(estimate.estimatedMaxBytes)}
+            </span>
+          </div>
+          <div class="estimate-metrics">
+            <span>
+              {estimate.sourceWidth}×{estimate.sourceHeight} px → {estimate.targetWidth}×{estimate.targetHeight} px
+              {#if tool.id === 'image.transform'}· {outputFormat.toUpperCase()}{:else}· PNG RGBA{/if}
+            </span>
+          </div>
+        </div>
+      {:else if tool.id === 'image.collage' && files.length > 0}
+        {@const cols = Math.min(columns, files.length)}
+        {@const rows = Math.ceil(files.length / Math.max(1, columns))}
+        {@const cw = cols * cellWidth + (cols + 1) * spacingPx}
+        {@const ch = rows * cellWidth + (rows + 1) * spacingPx}
+        <div class="estimate-card">
+          <div class="estimate-head">
+            <span>Aperçu estimé avant validation</span>
+            <span class="tabular-nums">Grille {cols}×{rows}</span>
+          </div>
+          <div class="estimate-metrics">
+            <span>Dimensions finales : {cw}×{ch} px ({files.length} image(s))</span>
+          </div>
+        </div>
+      {/if}
+
+      {#if canReplaceInPlace}
+        <label class="replace-toggle" class:active={replaceOriginal}>
+          <input type="checkbox" bind:checked={replaceOriginal} />
+          <span>
+            <strong>Remplacer le fichier d’origine directement</strong> (supprime l’ancien fichier uniquement après validation complète)
+          </span>
+        </label>
+      {/if}
+
       <div class="wb-actions">
         {#if tool.id === 'image.ocr'}
           <button type="button" class="btn btn-secondary" disabled={busy || !files.length} onclick={runOcr}>
@@ -242,7 +336,7 @@
           </button>
         {/if}
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>
-          <Play size={15} /> {tool.id === 'image.ocr' ? 'Détourer le fond (PNG)' : 'Exécuter'}
+          <Play size={15} /> {tool.id === 'image.ocr' ? 'Valider et détourer (PNG)' : 'Valider et exécuter'}
         </button>
       </div>
 

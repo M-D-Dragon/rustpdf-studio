@@ -11,6 +11,7 @@
     ImageDown,
     Layers,
     LayoutGrid,
+    Lock,
     Minimize2,
     ScanText,
     Scissors,
@@ -38,6 +39,7 @@
     FileSpreadsheet,
     FileCode2,
     FolderKanban,
+    Lock,
   };
 
   let IconComponent = $derived(iconMap[name] ?? Wrench);

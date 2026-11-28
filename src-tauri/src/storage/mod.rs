@@ -124,6 +124,58 @@ impl AssetStore {
     }
 }
 
+/// Safely moves a verified temporary output into `final_target`, removing `original_input` if requested.
+pub fn commit_output_replacing(
+    temp_output: &Path,
+    original_input: &Path,
+    final_target: &Path,
+    delete_original: bool,
+) -> AppResult<u64> {
+    let meta = fs::metadata(temp_output)?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(AppError::Processing(
+            "le fichier généré est vide ou introuvable".into(),
+        ));
+    }
+
+    if let Some(parent) = final_target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    // Write via staging file in target dir first so cross-drive moves cannot leave a truncated target
+    let staging = final_target.with_extension(format!(
+        "{}.rps_tmp",
+        final_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("out")
+    ));
+    fs::copy(temp_output, &staging)?;
+    if final_target.exists() {
+        fs::remove_file(final_target)?;
+    }
+    fs::rename(&staging, final_target)?;
+
+    let out_bytes = fs::metadata(final_target)?.len();
+    if delete_original && original_input.exists() && original_input != final_target {
+        let _ = fs::remove_file(original_input);
+    }
+    Ok(out_bytes)
+}
+
+/// Builds the output path when `replace_original` is active, preserving stem & folder with `new_ext`.
+pub fn sibling_output_path(original_input: &Path, new_ext: &str) -> AppResult<PathBuf> {
+    let parent = original_input
+        .parent()
+        .ok_or_else(|| AppError::InvalidPath("dossier parent introuvable".into()))?;
+    let stem = original_input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| AppError::InvalidPath("nom de fichier invalide".into()))?;
+    let clean_ext = new_ext.trim().trim_start_matches('.');
+    Ok(parent.join(format!("{stem}.{clean_ext}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

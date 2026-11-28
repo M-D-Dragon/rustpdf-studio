@@ -138,8 +138,8 @@
         <h2>Performance, Sécurité & Sauvegardes</h2>
         <div class="form-grid">
           <label class="field">
-            <span>Taille max par fichier (Mo)</span>
-            <input class="input tabular-nums" type="number" min="16" max="4096" bind:value={draft.maxFileSizeMb} />
+            <span>Taille max PDF/Images (Mo, 0 = illimité ; Vidéo/Audio toujours illimités)</span>
+            <input class="input tabular-nums" type="number" min="0" max="16384" bind:value={draft.maxFileSizeMb} />
           </label>
 
           <label class="field">

@@ -298,6 +298,18 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             featured: false,
         }),
         desc(DescSpec {
+            id: "pdf.security",
+            name: "Protéger & Déverrouiller",
+            description: "Chiffrement AES-128 par mot de passe et déverrouillage de PDF protégés.",
+            category: Pdf,
+            icon: "Lock",
+            dependencies: &["lopdf AES-128 (natif Rust)"],
+            backend_commands: &["pdf_protect", "pdf_unlock"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
+        desc(DescSpec {
             id: "image.transform",
             name: "Traitement Images",
             description: "Compression, conversion PNG/JPEG/WebP/BMP, recadrage et filtres.",

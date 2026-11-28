@@ -259,7 +259,10 @@ pub fn create_sample_pdf(page_texts: &[&str]) -> Document {
 mod tests {
     use super::convert::{images_to_pdf, pdf_to_images};
     use super::inspect::{export_pdf_text, inspect_pdf, update_metadata, PdfMetadata};
-    use super::ops::{compress_pdf, merge_pdfs, organize_pdf, split_pdf, stamp_pdf, StampOptions};
+    use super::ops::{
+        compress_pdf, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf, split_pdf, stamp_pdf,
+        unlock_pdf, StampOptions,
+    };
     use super::*;
     use crate::jobs::CancelToken;
     use crate::storage::TempWorkspace;
@@ -390,5 +393,28 @@ mod tests {
         .unwrap();
         assert_eq!(img_pages, 1);
         assert_eq!(inspect_pdf(&from_img_pdf).unwrap().page_count, 1);
+
+        // 7. Estimate + AES-128 Protect & Unlock + Safe In-Place Replace
+        let est =
+            estimate_pdf(std::slice::from_ref(&merged), "pdf.compress", 150.0, "png").unwrap();
+        assert_eq!(est.total_pages, 3);
+
+        let protected = ws.child("protected.pdf");
+        protect_pdf(&from_img_pdf, &protected, "secret123", "owner123").unwrap();
+        let locked_doc = load_pdf(&protected).unwrap();
+        assert!(locked_doc.is_encrypted());
+
+        let unlocked = ws.child("unlocked.pdf");
+        unlock_pdf(&protected, &unlocked, "secret123").unwrap();
+        let unlocked_doc = load_pdf(&unlocked).unwrap();
+        assert!(!unlocked_doc.is_encrypted());
+
+        let target_in = ws.child("replace_target.pdf");
+        std::fs::copy(&from_img_pdf, &target_in).unwrap();
+        let bytes =
+            crate::storage::commit_output_replacing(&unlocked, &target_in, &target_in, true)
+                .unwrap();
+        assert!(bytes > 0);
+        assert!(target_in.exists());
     }
 }

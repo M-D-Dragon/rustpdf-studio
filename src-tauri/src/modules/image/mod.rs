@@ -38,6 +38,79 @@ pub struct ImageOutputInfo {
     pub height: u32,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageEstimate {
+    pub input_bytes: u64,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub target_width: u32,
+    pub target_height: u32,
+    pub estimated_min_bytes: u64,
+    pub estimated_max_bytes: u64,
+}
+
+pub fn estimate_image(
+    input: &Path,
+    format: &str,
+    quality: u8,
+    resize_w: Option<u32>,
+    resize_h: Option<u32>,
+    keep_aspect: bool,
+    rotate_deg: u16,
+) -> AppResult<ImageEstimate> {
+    let input_bytes = std::fs::metadata(input)?.len();
+    let (sw, sh) = image::image_dimensions(input)
+        .map_err(|e| AppError::Processing(format!("dimensions image illisibles : {e}")))?;
+
+    let (mut tw, mut th) = match (resize_w, resize_h) {
+        (Some(w), Some(h)) if !keep_aspect => (w.max(1), h.max(1)),
+        (Some(w), Some(h)) => {
+            let ratio = (w as f64 / sw.max(1) as f64).min(h as f64 / sh.max(1) as f64);
+            (
+                ((sw as f64 * ratio).round() as u32).max(1),
+                ((sh as f64 * ratio).round() as u32).max(1),
+            )
+        }
+        (Some(w), None) => (
+            w.max(1),
+            ((sh as f64 * w as f64 / sw.max(1) as f64).round() as u32).max(1),
+        ),
+        (None, Some(h)) => (
+            ((sw as f64 * h as f64 / sh.max(1) as f64).round() as u32).max(1),
+            h.max(1),
+        ),
+        (None, None) => (sw, sh),
+    };
+    if rotate_deg % 180 == 90 {
+        std::mem::swap(&mut tw, &mut th);
+    }
+
+    let raw_rgb = (tw as u64) * (th as u64) * 3;
+    let est = match format.to_ascii_lowercase().as_str() {
+        "bmp" => raw_rgb + 54,
+        "jpg" | "jpeg" => {
+            let qf = (quality.clamp(10, 100) as f64) / 100.0;
+            ((raw_rgb as f64) * (0.04 + 0.18 * qf * qf)) as u64
+        }
+        "webp" => {
+            let qf = (quality.clamp(10, 100) as f64) / 100.0;
+            ((raw_rgb as f64) * (0.03 + 0.13 * qf * qf)) as u64
+        }
+        _ => (raw_rgb / 3).max(8_192),
+    };
+
+    Ok(ImageEstimate {
+        input_bytes,
+        source_width: sw,
+        source_height: sh,
+        target_width: tw,
+        target_height: th,
+        estimated_min_bytes: (est as f64 * 0.65) as u64,
+        estimated_max_bytes: (est as f64 * 1.45) as u64,
+    })
+}
+
 pub fn process_image(
     input: &Path,
     output_path: &Path,
