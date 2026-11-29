@@ -1,6 +1,6 @@
 [package]
 name = "rustpdf-studio"
-version = "0.5.0"
+version = "0.6.0"
 description = "RustPDF Studio — Suite professionnelle locale et modulaire de traitement de fichiers"
 authors = ["RustPDF Studio Contributors"]
 edition = "2021"

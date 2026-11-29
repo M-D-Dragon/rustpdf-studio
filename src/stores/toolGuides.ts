@@ -140,14 +140,14 @@ export const toolGuides: Record<string, ToolGuide> = {
     tips: ['Le format MP3 à 192 kbps convient à la plupart des usages ; FLAC est sans perte.'],
   },
   'media.video': {
-    what: 'Compresse rapidement de très grosses vidéos (GPU matériel ou x264 rapide), convertit, découpe, redimensionne ou crée des GIF.',
+    what: 'Compresse, convertit, découpe, crée des GIF, extrait des frames ou de l’audio sur UNE ou PLUSIEURS vidéos en même temps (en parallèle, sans limite de taille).',
     steps: [
-      'Glissez votre vidéo (aucune limite de poids, même plusieurs Go).',
-      'Choisissez l’opération : pour aller vite en compression, laissez « Auto (GPU / Rapide) » et un CRF entre 24 et 28.',
-      'Cochez « Remplacer directement » si vous voulez remplacer la vidéo sans double copie lente, puis validez.',
+      'Glissez 1 ou plusieurs vidéos dans la zone ci-dessous.',
+      'Réglez les paramètres une seule fois (ils remplissent toutes les vidéos automatiquement) ou cliquez sur « Personnaliser chaque vidéo ».',
+      'Choisissez le nombre de vidéos traitées simultanément (2 à 4 en parallèle) et validez.',
     ],
     tips: [
-      'CRF : plus le chiffre est bas (ex: 20), meilleure est l’image mais plus gros est le fichier ; 26–28 divise fortement la taille tout en restant net.',
+      'CRF : plus le chiffre est bas (ex: 20), meilleure est l’image ; 26–28 réduit fortement le poids tout en restant net.',
       'Le mode « Auto (GPU / Rapide) » utilise NVIDIA/AMD/Intel si présent, sinon libx264 veryfast multi-cœurs + copie audio directe.',
     ],
   },

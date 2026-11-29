@@ -315,6 +315,30 @@ export interface VideoOptions {
   fps?: number | null;
 }
 
+export interface VideoBatchTask {
+  input: string;
+  replaceOriginal: boolean;
+  options: VideoOptions;
+}
+
+export interface VideoBatchItemResult {
+  inputPath: string;
+  outputPaths: string[];
+  inputBytes: number;
+  outputBytes: number;
+  success: boolean;
+  error: string | null;
+}
+
+export interface VideoBatchReport {
+  totalVideos: number;
+  succeeded: number;
+  failed: number;
+  totalInputBytes: number;
+  totalOutputBytes: number;
+  items: VideoBatchItemResult[];
+}
+
 export interface BatchOptions {
   format?: string | null;
   quality?: number | null;
@@ -621,6 +645,11 @@ export const api = {
     options: VideoOptions,
     replaceOriginal = false
   ) => invoke<string[]>('video_process', { input, outputPath, replaceOriginal, options }),
+  videoProcessBatch: (
+    tasks: VideoBatchTask[],
+    outputDir: string | null,
+    parallelism = 2
+  ) => invoke<VideoBatchReport>('video_process_batch', { tasks, outputDir, parallelism }),
 
   // Phase 6: Office
   officeGetStatus: () => invoke<OfficeEnginesStatus>('office_get_status'),

@@ -46,7 +46,13 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
-## v1.0.0 — Consolidation Multi-OS & Distribution
+## v0.6.0 — Studio Vidéo Multi-Vidéos Parallèle & Remplissage Groupé *(Accompli)*
+- **Multi-vidéos simultané dans Studio Vidéo (`video_process_batch`)** : prise en charge de 1 à N vidéos en parallèle (`JoinSet` + `Semaphore` de 1 à 4 vidéos en même temps) pour **toutes** les opérations (Compression, Conversion, Découpe, GIF 2 passes, Extraction frames, Audio MP3, Résolution).
+- **Remplissage synchronisé & personnalisation par vidéo** : option *« Tout remplir en même temps »* activée par défaut avec possibilité de personnaliser chaque vidéo (opération, plage début/durée, remplacement direct) et aperçu estimé agrégé.
+
+---
+
+## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.
 - **Éditeur PDF interactif avancé** : annotations vectorielles, surlignage et édition de champs de formulaires AcroForm.

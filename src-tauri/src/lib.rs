@@ -84,6 +84,7 @@ pub fn run() {
             commands::media::media_probe,
             commands::media::audio_process,
             commands::media::video_process,
+            commands::media::video_process_batch,
             commands::office::office_get_status,
             commands::office::office_estimate,
             commands::office::office_convert,
