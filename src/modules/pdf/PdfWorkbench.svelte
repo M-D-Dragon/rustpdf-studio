@@ -31,6 +31,71 @@
   let allowPrint = $state(true);
   let allowCopy = $state(true);
 
+  // Redaction options
+  let redactTermsText = $state('');
+  let redactMask = $state('[CENSURE]');
+  let scrubHidden = $state(true);
+
+  // Handwritten Signature options
+  let signerName = $state('');
+  let signReason = $state('Lu et approuvé');
+  let signLocation = $state('');
+  let signScope = $state<'last' | 'all'>('last');
+  let signPosition = $state<'bottom_right' | 'bottom_left'>('bottom_right');
+  let sigInkColor = $state('#0f172a');
+  let sigCanvas = $state<HTMLCanvasElement | null>(null);
+  let drawingSig = $state(false);
+  let hasSignatureStroke = $state(false);
+
+  function sigCtx(): CanvasRenderingContext2D | null {
+    return sigCanvas ? sigCanvas.getContext('2d') : null;
+  }
+
+  function clearSigPad() {
+    const ctx = sigCtx();
+    if (ctx && sigCanvas) {
+      ctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+    }
+    hasSignatureStroke = false;
+  }
+
+  function sigPoint(e: PointerEvent): { x: number; y: number } {
+    const el = sigCanvas!;
+    const rect = el.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) * el.width) / Math.max(1, rect.width),
+      y: ((e.clientY - rect.top) * el.height) / Math.max(1, rect.height),
+    };
+  }
+
+  function onSigDown(e: PointerEvent) {
+    const ctx = sigCtx();
+    if (!ctx || !sigCanvas) return;
+    sigCanvas.setPointerCapture(e.pointerId);
+    const pt = sigPoint(e);
+    ctx.strokeStyle = sigInkColor;
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+    drawingSig = true;
+    hasSignatureStroke = true;
+  }
+
+  function onSigMove(e: PointerEvent) {
+    if (!drawingSig) return;
+    const ctx = sigCtx();
+    if (!ctx) return;
+    const pt = sigPoint(e);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+  }
+
+  function onSigUp() {
+    drawingSig = false;
+  }
+
   // Split options
   let splitMode = $state<'per_page' | 'extract_single'>('per_page');
   let pageSpec = $state('all');
@@ -72,9 +137,15 @@
 
   let canReplaceInPlace = $derived(
     tool
-      ? ['pdf.organize', 'pdf.compress', 'pdf.watermark', 'pdf.metadata', 'pdf.security'].includes(
-          tool.id
-        )
+      ? [
+          'pdf.organize',
+          'pdf.compress',
+          'pdf.watermark',
+          'pdf.metadata',
+          'pdf.security',
+          'pdf.redact',
+          'pdf.sign',
+        ].includes(tool.id)
       : false
   );
 
@@ -329,6 +400,60 @@
             lastOutputPath = r.outputPath;
             resultText = `PDF déverrouillé (${r.pageCount} pages) → ${r.outputPath}`;
           }
+          break;
+        }
+        case 'pdf.redact': {
+          const useReplace = replaceOriginal && canReplaceInPlace;
+          const terms = redactTermsText
+            .split(/\r?\n/)
+            .map((t) => t.trim())
+            .filter(Boolean);
+          if (terms.length === 0 && !scrubHidden) {
+            appStore.notify('warning', 'Indiquez au moins un mot à censurer ou activez la purge cachée');
+            break;
+          }
+          const out = useReplace ? null : await pickOutputFile('censure.pdf', 'pdf');
+          if (!useReplace && !out) break;
+          const r = await api.pdfRedact(
+            files[0],
+            out,
+            terms,
+            redactMask,
+            scrubHidden,
+            useReplace
+          );
+          lastOutputPath = r.outputPath;
+          resultText = `${r.termsRedacted} occurrence(s) censurée(s), ${r.hiddenItemsRemoved} élément(s) cachés purgés → ${r.outputPath}`;
+          break;
+        }
+        case 'pdf.sign': {
+          const useReplace = replaceOriginal && canReplaceInPlace;
+          if (!signerName.trim()) {
+            appStore.notify('warning', 'Saisissez le nom du signataire');
+            break;
+          }
+          if (!hasSignatureStroke || !sigCanvas) {
+            appStore.notify('warning', 'Dessinez votre signature dans le pavé blanc');
+            break;
+          }
+          const out = useReplace ? null : await pickOutputFile('signe.pdf', 'pdf');
+          if (!useReplace && !out) break;
+          const signaturePngBase64 = sigCanvas.toDataURL('image/png');
+          const r = await api.pdfSign(
+            files[0],
+            out,
+            {
+              signerName: signerName.trim(),
+              reason: signReason.trim() || null,
+              location: signLocation.trim() || null,
+              pageScope: signScope,
+              position: signPosition,
+              signaturePngBase64,
+            },
+            useReplace
+          );
+          lastOutputPath = r.outputPath;
+          resultText = `PDF signé avec empreinte SHA-256 (${fmtBytes(r.outputBytes)}) → ${r.outputPath}`;
           break;
         }
       }
@@ -597,6 +722,83 @@
             </label>
           {/if}
         </div>
+      {:else if tool.id === 'pdf.redact'}
+        <div class="opt-grid">
+          <label class="field" style="grid-column: 1 / -1">
+            <span>Mots, noms, e-mails ou références sensibles à supprimer physiquement (1 par ligne)</span>
+            <textarea
+              class="input redact-textarea font-mono"
+              rows="4"
+              placeholder={"Ex :\nJean Dupont\nFR76 3000 6000 0112 3456 7890 189\nconfidentiel@entreprise.fr"}
+              bind:value={redactTermsText}
+            ></textarea>
+          </label>
+          <label class="field">
+            <span>Texte de remplacement</span>
+            <input class="input" type="text" placeholder="[CENSURE]" bind:value={redactMask} />
+          </label>
+          <label class="check">
+            <input type="checkbox" bind:checked={scrubHidden} />
+            <span>Purger métadonnées, commentaires (/Annots), formulaires & scripts (/JS)</span>
+          </label>
+        </div>
+      {:else if tool.id === 'pdf.sign'}
+        <div class="opt-grid">
+          <label class="field">
+            <span>Nom du signataire</span>
+            <input class="input" type="text" placeholder="Ex : Alice Martin" bind:value={signerName} />
+          </label>
+          <label class="field">
+            <span>Mention / Motif (optionnel)</span>
+            <input class="input" type="text" placeholder="Lu et approuvé" bind:value={signReason} />
+          </label>
+          <label class="field">
+            <span>Lieu (optionnel)</span>
+            <input class="input" type="text" placeholder="Paris" bind:value={signLocation} />
+          </label>
+          <label class="field">
+            <span>Pages à signer</span>
+            <select class="select" bind:value={signScope}>
+              <option value="last">Dernière page uniquement</option>
+              <option value="all">Toutes les pages</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Emplacement sur la page</span>
+            <select class="select" bind:value={signPosition}>
+              <option value="bottom_right">Bas droite</option>
+              <option value="bottom_left">Bas gauche</option>
+            </select>
+          </label>
+        </div>
+        <div class="sig-pad-wrap">
+          <div class="sig-bar">
+            <span>Dessinez votre signature ci-dessous :</span>
+            <div class="sig-tools">
+              <label class="sig-color">
+                Encre :
+                <select class="select" bind:value={sigInkColor} style="width:auto;min-height:28px;padding:2px 8px">
+                  <option value="#0f172a">Noir</option>
+                  <option value="#1d4ed8">Bleu stylo</option>
+                  <option value="#b91c1c">Rouge</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-secondary btn-xs" onclick={clearSigPad}>
+                Effacer
+              </button>
+            </div>
+          </div>
+          <canvas
+            bind:this={sigCanvas}
+            width="520"
+            height="140"
+            class="sig-canvas"
+            onpointerdown={onSigDown}
+            onpointermove={onSigMove}
+            onpointerup={onSigUp}
+            onpointerleave={onSigUp}
+          ></canvas>
+        </div>
       {/if}
 
       {#if estimate}
@@ -859,5 +1061,55 @@
     min-height: 26px;
     padding: 0 8px;
     font-size: 11px;
+  }
+
+  .redact-textarea {
+    min-height: 92px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+
+  .sig-pad-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .sig-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .sig-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .sig-color {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .sig-canvas {
+    width: 100%;
+    max-width: 520px;
+    height: 140px;
+    background: #ffffff;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    cursor: crosshair;
+    touch-action: none;
   }
 </style>

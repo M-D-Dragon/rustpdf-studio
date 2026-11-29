@@ -39,10 +39,10 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
-## v0.5.0 — Censure PDF, Signature & Détourage IA optionnel *(Prochaine étape)*
-- **Signature visuelle & certificat** : incrustation de signature certifiée PKCS#12.
-- **Censure (Redaction) physique réelle** : suppression définitive du texte et des objets sous-jacents dans les zones sélectionnées (et non simple masquage visuel).
-- **Détourage IA optionnel** : intégration paresseuse d’un runtime ONNX local (U²-Net) téléchargé uniquement sur consentement explicite de l’utilisateur, jamais au démarrage.
+## v0.5.0 — Censure PDF réelle, Signature Manuscrite & Détourage Flood-Fill *(Accompli)*
+- **Censure & Assainissement PDF (`pdf.redact`)** : réécriture directe des opérateurs de flux (`Tj` / `TJ` avec gestion du crénage) pour supprimer physiquement les chaînes sensibles + purge optionnelle des métadonnées, annotations (`/Annots`), formulaires et scripts (`/JS`, `/JavaScript`, `/OpenAction`, `/AA`).
+- **Signature visuelle manuscrite (`pdf.sign`)** : pavé de tracé HTML5 temps réel, incrustation PNG + cartouche datée + empreinte d’intégrité SHA-256 du document source.
+- **Détourage connecté par bords (`image.ocr`)** : algorithme BFS flood-fill depuis le périmètre pour préserver les zones claires internes du sujet.
 
 ---
 

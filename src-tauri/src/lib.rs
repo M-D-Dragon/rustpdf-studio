@@ -64,6 +64,8 @@ pub fn run() {
             commands::pdf::pdf_estimate,
             commands::pdf::pdf_protect,
             commands::pdf::pdf_unlock,
+            commands::pdf::pdf_redact,
+            commands::pdf::pdf_sign,
             commands::image::image_estimate,
             commands::image::image_process,
             commands::image::image_collage,

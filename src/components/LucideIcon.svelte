@@ -3,6 +3,7 @@
     AudioLines,
     Clapperboard,
     Combine,
+    Eraser,
     FileCode2,
     FilePlus2,
     FileSpreadsheet,
@@ -13,6 +14,7 @@
     LayoutGrid,
     Lock,
     Minimize2,
+    PenTool,
     ScanText,
     Scissors,
     SlidersHorizontal,
@@ -40,6 +42,8 @@
     FileCode2,
     FolderKanban,
     Lock,
+    Eraser,
+    PenTool,
   };
 
   let IconComponent = $derived(iconMap[name] ?? Wrench);

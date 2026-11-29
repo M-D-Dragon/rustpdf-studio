@@ -175,6 +175,22 @@ export interface PdfEstimate {
   summary: string;
 }
 
+export interface RedactReport {
+  outputPath: string;
+  outputBytes: number;
+  termsRedacted: number;
+  hiddenItemsRemoved: number;
+}
+
+export interface SignOptions {
+  signerName: string;
+  reason?: string | null;
+  location?: string | null;
+  pageScope: string;
+  position: string;
+  signaturePngBase64: string;
+}
+
 export interface ImageEstimate {
   inputBytes: number;
   sourceWidth: number;
@@ -462,6 +478,34 @@ export const api = {
       outputPath,
       replaceOriginal,
       password,
+    }),
+  pdfRedact: (
+    input: string,
+    outputPath: string | null,
+    terms: string[],
+    replacementLabel: string,
+    scrubHidden: boolean,
+    replaceOriginal = false
+  ) =>
+    invoke<RedactReport>('pdf_redact', {
+      input,
+      outputPath,
+      replaceOriginal,
+      terms,
+      replacementLabel,
+      scrubHidden,
+    }),
+  pdfSign: (
+    input: string,
+    outputPath: string | null,
+    options: SignOptions,
+    replaceOriginal = false
+  ) =>
+    invoke<PdfFileResult>('pdf_sign', {
+      input,
+      outputPath,
+      replaceOriginal,
+      options,
     }),
   pdfExportText: (input: string, outputPath: string, format: string, pageSpec: string) =>
     invoke<PdfTextExportResult>('pdf_export_text', { input, outputPath, format, pageSpec }),

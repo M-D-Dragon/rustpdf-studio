@@ -86,6 +86,24 @@ export const toolGuides: Record<string, ToolGuide> = {
     ],
     tips: ['En cas de perte du mot de passe d’un PDF chiffré en AES-128, il est impossible de le récupérer.'],
   },
+  'pdf.redact': {
+    what: 'Supprime physiquement des mots ou numéros sensibles directement dans le code interne du PDF et purge métadonnées, commentaires et scripts cachés.',
+    steps: [
+      'Déposez votre PDF et listez un terme sensible par ligne (nom, IBAN, e-mail, référence...).',
+      'Laissez coché l’assainissement complet pour effacer aussi auteur, commentaires/annotations et actions JavaScript.',
+      'Validez : les termes censurés deviennent irrécupérables même par copier-coller.',
+    ],
+    tips: ['La censure textuelle agit sur le texte natif du PDF (pour un document scanné en image, passez d’abord par OCR ou Image).'],
+  },
+  'pdf.sign': {
+    what: 'Dessinez votre signature manuscrite à la souris ou au stylet et apposez-la avec date et empreinte d’intégrité SHA-256 sur votre PDF.',
+    steps: [
+      'Indiquez votre nom (signataire), motif/lieu optionnels et la page cible (dernière page ou toutes).',
+      'Dessinez votre signature dans le pavé blanc ci-dessous.',
+      'Validez pour incruster la cartouche signée dans le PDF.',
+    ],
+    tips: ['L’empreinte SHA-256 permet de vérifier ultérieurement que le document n’a subi aucune altération.'],
+  },
   'image.transform': {
     what: 'Convertit (WebP, PNG, JPEG, BMP, TIFF), compresse, redimensionne, pivote et applique filtres ou retouches lumineuses.',
     steps: [

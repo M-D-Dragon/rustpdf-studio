@@ -416,5 +416,82 @@ mod tests {
                 .unwrap();
         assert!(bytes > 0);
         assert!(target_in.exists());
+
+        // 8. Physical Redaction + Handwritten Signature PNG
+        let secret_pdf = ws.child("secret.pdf");
+        let mut sdoc = create_sample_pdf(&["Contrat secret IBAN FR76123456 avec Jean Dupont"]);
+        sdoc.trailer.set(
+            "Info",
+            dictionary! { "Author" => Object::string_literal("LeakAuthor") },
+        );
+        save_pdf(&mut sdoc, &secret_pdf).unwrap();
+
+        let redacted = ws.child("redacted.pdf");
+        let rep = ops::redact_pdf(
+            &secret_pdf,
+            &redacted,
+            &["FR76123456".into(), "Jean Dupont".into()],
+            "[CENSURE]",
+            true,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(rep.terms_redacted, 2);
+        assert!(rep.hidden_items_removed >= 1);
+
+        let txt_out = ws.child("redacted.txt");
+        let (_, clean_txt) = export_pdf_text(&redacted, &txt_out, "txt", "all").unwrap();
+        assert!(!clean_txt.contains("FR76123456"));
+        assert!(!clean_txt.contains("Jean Dupont"));
+        assert!(clean_txt.contains("[CENSURE]"));
+
+        // Sign PDF with real in-memory generated PNG signature
+        let sig_buf = image::RgbaImage::from_pixel(40, 20, image::Rgba([20, 40, 140, 255]));
+        let sig_png = ws.child("sig.png");
+        sig_buf.save(&sig_png).unwrap();
+        let png_bytes = std::fs::read(&sig_png).unwrap();
+        let b64 = encode_test_b64(&png_bytes);
+        let signed = ws.child("signed.pdf");
+        let signed_bytes = ops::sign_pdf(
+            &redacted,
+            &signed,
+            &ops::SignOptions {
+                signer_name: "Alice Martin".into(),
+                reason: Some("Validation".into()),
+                location: Some("Paris".into()),
+                page_scope: "last".into(),
+                position: "bottom_right".into(),
+                signature_png_base64: format!("data:image/png;base64,{b64}"),
+            },
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(signed_bytes > rep.output_bytes);
+    }
+
+    fn encode_test_b64(bytes: &[u8]) -> String {
+        const TBL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TBL[((n >> 18) & 63) as usize] as char);
+            out.push(TBL[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TBL[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TBL[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
     }
 }

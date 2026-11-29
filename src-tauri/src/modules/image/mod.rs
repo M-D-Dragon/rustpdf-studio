@@ -5,6 +5,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -394,16 +395,57 @@ pub fn remove_background_chroma(
 
     let tol = tolerance.clamp(5.0, 200.0);
     let feather = (tol * 0.35).max(4.0);
-    for px in rgba.pixels_mut() {
+    let max_dist = tol + feather;
+
+    // Exterior BFS flood-fill from image borders preserves light interior highlights inside the subject.
+    let len = (w as usize) * (h as usize);
+    let mut visited = vec![false; len];
+    let mut queue = VecDeque::with_capacity((w as usize + h as usize) * 2);
+
+    let push_seed = |x: u32, y: u32, vis: &mut Vec<bool>, q: &mut VecDeque<(u32, u32)>| {
+        let idx = (y as usize) * (w as usize) + (x as usize);
+        if !vis[idx] {
+            vis[idx] = true;
+            q.push_back((x, y));
+        }
+    };
+
+    for x in 0..w {
+        push_seed(x, 0, &mut visited, &mut queue);
+        push_seed(x, h - 1, &mut visited, &mut queue);
+    }
+    for y in 0..h {
+        push_seed(0, y, &mut visited, &mut queue);
+        push_seed(w - 1, y, &mut visited, &mut queue);
+    }
+
+    while let Some((x, y)) = queue.pop_front() {
+        let px = rgba.get_pixel_mut(x, y);
         let dr = px[0] as f32 - bg[0];
         let dg = px[1] as f32 - bg[1];
         let db = px[2] as f32 - bg[2];
         let dist = (dr * dr + dg * dg + db * db).sqrt();
+        if dist > max_dist {
+            continue;
+        }
         if dist <= tol {
             px[3] = 0;
-        } else if dist <= tol + feather {
+        } else {
             let alpha = ((dist - tol) / feather * 255.0).clamp(0.0, 255.0) as u8;
             px[3] = px[3].min(alpha);
+        }
+
+        if x > 0 {
+            push_seed(x - 1, y, &mut visited, &mut queue);
+        }
+        if x + 1 < w {
+            push_seed(x + 1, y, &mut visited, &mut queue);
+        }
+        if y > 0 {
+            push_seed(x, y - 1, &mut visited, &mut queue);
+        }
+        if y + 1 < h {
+            push_seed(x, y + 1, &mut visited, &mut queue);
         }
     }
 

@@ -4,10 +4,12 @@ use super::{
 };
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
+use lopdf::content::Content;
 use lopdf::encryption::crypt_filters::Aes128CryptFilter;
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
-use lopdf::{dictionary, Document, Object, ObjectId};
+use lopdf::{dictionary, Document, Object, ObjectId, StringFormat};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -551,6 +553,16 @@ pub fn estimate_pdf(
             (input_bytes as f64 * 1.15) as u64,
             format!("{total_pages} page(s) générées depuis vos images"),
         ),
+        "pdf.redact" => (
+            (input_bytes as f64 * 0.72) as u64,
+            (input_bytes as f64 * 1.02) as u64,
+            format!("{total_pages} page(s) à scanner et assainir physiquement"),
+        ),
+        "pdf.sign" => (
+            input_bytes.saturating_add(4_096),
+            input_bytes.saturating_add(45_000),
+            format!("{total_pages} page(s) · incrustation signature + empreinte SHA-256"),
+        ),
         _ => (
             (input_bytes as f64 * 0.90) as u64,
             (input_bytes as f64 * 1.08) as u64,
@@ -649,5 +661,360 @@ pub fn unlock_pdf(input: &Path, output_path: &Path, password: &str) -> AppResult
         doc.decrypt(password)
             .map_err(|e| AppError::Processing(format!("déverrouillage échoué : {e}")))?;
     }
+    save_pdf(&mut doc, output_path)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactReport {
+    pub output_path: String,
+    pub output_bytes: u64,
+    pub terms_redacted: usize,
+    pub hidden_items_removed: usize,
+}
+
+fn replace_term_case_insensitive(haystack: &str, needle: &str, mask: &str) -> (String, usize) {
+    if needle.is_empty() {
+        return (haystack.to_string(), 0);
+    }
+    let lower_hay = haystack.to_lowercase();
+    let lower_needle = needle.to_lowercase();
+    if !lower_hay.contains(&lower_needle) {
+        return (haystack.to_string(), 0);
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut count = 0usize;
+    let mut idx = 0usize;
+    while let Some(pos) = lower_hay[idx..].find(&lower_needle) {
+        let abs = idx + pos;
+        if haystack.is_char_boundary(idx) && haystack.is_char_boundary(abs) {
+            out.push_str(&haystack[idx..abs]);
+            out.push_str(mask);
+            count += 1;
+            let next = abs + lower_needle.len();
+            idx = if haystack.is_char_boundary(next) {
+                next
+            } else {
+                haystack.len()
+            };
+        } else {
+            break;
+        }
+    }
+    if idx < haystack.len() && haystack.is_char_boundary(idx) {
+        out.push_str(&haystack[idx..]);
+    }
+    (out, count)
+}
+
+/// Physically removes/replaces matching sensitive strings inside PDF content streams and scrubs hidden data.
+pub fn redact_pdf<F>(
+    input: &Path,
+    output_path: &Path,
+    terms: &[String],
+    replacement_label: &str,
+    scrub_hidden: bool,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<RedactReport>
+where
+    F: FnMut(u8, String),
+{
+    let cleaned_terms: Vec<String> = terms
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if cleaned_terms.is_empty() && !scrub_hidden {
+        return Err(AppError::Validation(
+            "saisissez au moins un mot/motif à censurer ou activez l’assainissement des données cachées"
+                .into(),
+        ));
+    }
+
+    let mask = if replacement_label.trim().is_empty() {
+        "[CENSURE]"
+    } else {
+        replacement_label.trim()
+    };
+
+    on_progress(10, "Analyse des flux PDF...".into());
+    let mut doc = load_pdf(input)?;
+    let pages: Vec<(u32, ObjectId)> = doc.get_pages().into_iter().collect();
+    let total = pages.len().max(1);
+    let mut terms_redacted = 0usize;
+
+    for (idx, (page_num, page_id)) in pages.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        if !cleaned_terms.is_empty() {
+            let raw = doc.get_page_content(*page_id);
+            if !raw.is_empty() {
+                if let Ok(mut content) = Content::decode(&raw) {
+                    let mut modified = false;
+                    for op in &mut content.operations {
+                        if op.operator == "Tj" || op.operator == "'" || op.operator == "\"" {
+                            if let Some(Object::String(bytes, _)) = op.operands.last_mut() {
+                                let text = String::from_utf8_lossy(bytes).to_string();
+                                let mut updated = text;
+                                let mut hits = 0usize;
+                                for term in &cleaned_terms {
+                                    let (next, c) =
+                                        replace_term_case_insensitive(&updated, term, mask);
+                                    updated = next;
+                                    hits += c;
+                                }
+                                if hits > 0 {
+                                    *bytes = updated.into_bytes();
+                                    terms_redacted += hits;
+                                    modified = true;
+                                }
+                            }
+                        } else if op.operator == "TJ" {
+                            if let Some(Object::Array(arr)) = op.operands.first_mut() {
+                                let mut combined = String::new();
+                                for item in arr.iter() {
+                                    if let Object::String(b, _) = item {
+                                        combined.push_str(&String::from_utf8_lossy(b));
+                                    }
+                                }
+                                let mut updated = combined;
+                                let mut hits = 0usize;
+                                for term in &cleaned_terms {
+                                    let (next, c) =
+                                        replace_term_case_insensitive(&updated, term, mask);
+                                    updated = next;
+                                    hits += c;
+                                }
+                                if hits > 0 {
+                                    *arr = vec![Object::String(
+                                        updated.into_bytes(),
+                                        StringFormat::Literal,
+                                    )];
+                                    terms_redacted += hits;
+                                    modified = true;
+                                }
+                            }
+                        }
+                    }
+                    if modified {
+                        if let Ok(encoded) = content.encode() {
+                            let _ = doc.change_page_content(*page_id, encoded);
+                        }
+                    }
+                }
+            }
+        }
+        let pct = (((idx + 1) * 75) / total + 10) as u8;
+        on_progress(pct, format!("Censure page {page_num}/{}", pages.len()));
+    }
+
+    let mut hidden_items_removed = 0usize;
+    if scrub_hidden {
+        on_progress(
+            88,
+            "Purge des métadonnées, annotations et scripts...".into(),
+        );
+        for (_, page_id) in &pages {
+            if let Ok(dict) = doc.get_dictionary_mut(*page_id) {
+                for key in [b"Annots".as_slice(), b"AA".as_slice()] {
+                    if dict.remove(key).is_some() {
+                        hidden_items_removed += 1;
+                    }
+                }
+            }
+        }
+        if doc.trailer.remove(b"Info").is_some() {
+            hidden_items_removed += 1;
+        }
+        if let Ok(cat) = doc.catalog_mut() {
+            for key in [
+                b"Metadata".as_slice(),
+                b"OpenAction".as_slice(),
+                b"AA".as_slice(),
+                b"AcroForm".as_slice(),
+                b"JavaScript".as_slice(),
+                b"JS".as_slice(),
+                b"Names".as_slice(),
+            ] {
+                if cat.remove(key).is_some() {
+                    hidden_items_removed += 1;
+                }
+            }
+        }
+        hidden_items_removed += doc.prune_objects().len();
+    }
+
+    on_progress(96, "Enregistrement du PDF censuré...".into());
+    let out_bytes = save_pdf(&mut doc, output_path)?;
+    Ok(RedactReport {
+        output_path: output_path.to_string_lossy().to_string(),
+        output_bytes: out_bytes,
+        terms_redacted,
+        hidden_items_removed,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignOptions {
+    pub signer_name: String,
+    pub reason: Option<String>,
+    pub location: Option<String>,
+    pub page_scope: String, // last | all
+    pub position: String,   // bottom_right | bottom_left
+    pub signature_png_base64: String,
+}
+
+fn decode_base64_str(input: &str) -> AppResult<Vec<u8>> {
+    let payload = input
+        .split_once(',')
+        .map(|(_, b)| b)
+        .unwrap_or(input)
+        .trim();
+    if payload.is_empty() {
+        return Err(AppError::Validation(
+            "dessinez votre signature avant de valider".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity((payload.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for byte in payload.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            break;
+        }
+        let val = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => {
+                return Err(AppError::Validation(
+                    "données image signature base64 invalides".into(),
+                ))
+            }
+        };
+        buf = (buf << 6) | val as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Stamps a handwritten signature PNG cartridge and SHA-256 verification footer onto a PDF.
+pub fn sign_pdf<F>(
+    input: &Path,
+    output_path: &Path,
+    opts: &SignOptions,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<u64>
+where
+    F: FnMut(u8, String),
+{
+    let signer = opts.signer_name.trim();
+    if signer.is_empty() {
+        return Err(AppError::Validation(
+            "saisissez le nom du signataire".into(),
+        ));
+    }
+
+    on_progress(15, "Validation de la signature & calcul SHA-256...".into());
+    let png_bytes = decode_base64_str(&opts.signature_png_base64)?;
+    let _img_check = image::load_from_memory(&png_bytes)
+        .map_err(|e| AppError::Validation(format!("image signature PNG invalide : {e}")))?;
+
+    let raw_pdf = std::fs::read(input)?;
+    let digest_hex = hex::encode(Sha256::digest(&raw_pdf));
+    let short_hash = &digest_hex[..16];
+    let stamp_date = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+
+    let mut doc = load_pdf(input)?;
+    let pages: Vec<(u32, ObjectId)> = doc.get_pages().into_iter().collect();
+    if pages.is_empty() {
+        return Err(AppError::Processing("document PDF vide".into()));
+    }
+
+    let targets: Vec<(u32, ObjectId)> = if opts.page_scope == "all" {
+        pages
+    } else {
+        vec![*pages.last().expect("non-empty pages")]
+    };
+    let total = targets.len();
+
+    for (idx, (page_num, page_id)) in targets.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
+        let box_rect = get_page_box(&doc, *page_id);
+        let box_w = 195.0f32;
+        let box_h = 84.0f32;
+        let x0 = if opts.position == "bottom_left" {
+            box_rect[0] + 32.0
+        } else {
+            (box_rect[2] - box_w - 32.0).max(box_rect[0] + 20.0)
+        };
+        let y0 = box_rect[1] + 28.0;
+
+        ensure_helvetica_font(&mut doc, *page_id, b"FSig")?;
+
+        let line1 = escape_pdf_str(&format!("Signe par {signer}"));
+        let mut sub_parts = vec![stamp_date.clone()];
+        if let Some(r) = opts
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sub_parts.push(r.to_string());
+        }
+        if let Some(l) = opts
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sub_parts.push(l.to_string());
+        }
+        let line2 = escape_pdf_str(&sub_parts.join(" · "));
+        let line3 = escape_pdf_str(&format!("SHA-256: {short_hash}..."));
+
+        let ops = format!(
+            "q 0.96 0.97 0.99 rg 0.72 0.75 0.82 RG 0.8 w {x0:.2} {y0:.2} {box_w:.2} {box_h:.2} re B \
+             0.10 0.12 0.16 rg BT /FSig 8.5 Tf {tx:.2} {ty1:.2} Td ({line1}) Tj ET \
+             0.35 0.38 0.44 rg BT /FSig 7 Tf {tx:.2} {ty2:.2} Td ({line2}) Tj ET \
+             0.45 0.48 0.54 rg BT /FSig 6.5 Tf {tx:.2} {ty3:.2} Td ({line3}) Tj ET Q\n",
+            tx = x0 + 8.0,
+            ty1 = y0 + 24.0,
+            ty2 = y0 + 14.0,
+            ty3 = y0 + 5.5,
+        );
+        append_page_content(&mut doc, *page_id, ops.into_bytes())?;
+
+        let img_stream = lopdf::xobject::image_from(png_bytes.clone()).map_err(|e| {
+            AppError::Processing(format!("insertion image signature échouée : {e}"))
+        })?;
+        doc.insert_image(
+            *page_id,
+            img_stream,
+            (x0 + 8.0, y0 + 34.0),
+            (box_w - 16.0, 44.0),
+        )
+        .map_err(|e| AppError::Processing(format!("incrustation signature échouée : {e}")))?;
+
+        let pct = (30 + ((idx + 1) * 60) / total.max(1)) as u8;
+        on_progress(pct, format!("Signature page {page_num}"));
+    }
+
+    on_progress(95, "Enregistrement du PDF signé...".into());
     save_pdf(&mut doc, output_path)
 }
