@@ -16,6 +16,7 @@ export type NavSection =
   | 'media'
   | 'office'
   | 'latex'
+  | 'batch'
   | 'projects'
   | 'history'
   | 'settings';

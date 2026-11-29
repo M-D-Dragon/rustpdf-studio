@@ -26,6 +26,7 @@ const toolViewLoaders: Record<string, LazyViewLoader> = {
   'media.video': mediaLoader,
   'office.convert': () => import('$lib/modules/office/OfficeWorkbench.svelte'),
   'latex.studio': () => import('$lib/modules/latex/LatexStudio.svelte'),
+  'batch.queue': () => import('$lib/modules/batch/BatchWorkbench.svelte'),
 };
 
 export function resolveToolViewLoader(toolId: string): LazyViewLoader {

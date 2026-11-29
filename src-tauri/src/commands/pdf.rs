@@ -5,8 +5,8 @@ use crate::modules::pdf::inspect::{
     export_pdf_text, extract_pdf_images, inspect_pdf, update_metadata, PdfInspection, PdfMetadata,
 };
 use crate::modules::pdf::ops::{
-    compress_pdf, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf, split_pdf, stamp_pdf,
-    unlock_pdf, CompressReport, PdfEstimate, StampOptions,
+    compress_pdf, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf_with_permissions, split_pdf,
+    stamp_pdf, unlock_pdf, CompressReport, PdfEstimate, StampOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -576,12 +576,15 @@ pub async fn pdf_estimate(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn pdf_protect(
     input: String,
     output_path: Option<String>,
     replace_original: Option<bool>,
     user_password: String,
     owner_password: String,
+    allow_print: Option<bool>,
+    allow_copy: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<PdfFileResult> {
     let settings = state.current_settings();
@@ -591,8 +594,17 @@ pub async fn pdf_protect(
         resolve_pdf_target(&in_path, output_path, replace_original, &settings.temp_dir)?;
     let in_clone = in_path.clone();
     let work_clone = work_out.clone();
+    let can_print = allow_print.unwrap_or(true);
+    let can_copy = allow_copy.unwrap_or(true);
     let bytes = tokio::task::spawn_blocking(move || {
-        protect_pdf(&in_clone, &work_clone, &user_password, &owner_password)
+        protect_pdf_with_permissions(
+            &in_clone,
+            &work_clone,
+            &user_password,
+            &owner_password,
+            can_print,
+            can_copy,
+        )
     })
     .await
     .map_err(|e| AppError::Processing(e.to_string()))??;

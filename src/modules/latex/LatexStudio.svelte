@@ -9,6 +9,7 @@
   import { oneDark } from '@codemirror/theme-one-dark';
 
   import { appStore } from '$lib/stores/app.svelte';
+  import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import {
     api,
     formatBackendError,
@@ -234,6 +235,7 @@
 </script>
 
 <div class="latex-studio animate-enter">
+  <ToolGuideBanner toolId="latex.studio" />
   <div class="ls-toolbar">
     <div class="ls-left">
       <button type="button" class="btn btn-secondary" onclick={() => appStore.closeTool()}>

@@ -10,6 +10,8 @@
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
+  import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
+  import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, RotateCw, Trash2, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -26,6 +28,8 @@
   let userPassword = $state('');
   let ownerPassword = $state('');
   let unlockPassword = $state('');
+  let allowPrint = $state(true);
+  let allowCopy = $state(true);
 
   // Split options
   let splitMode = $state<'per_page' | 'extract_single'>('per_page');
@@ -308,7 +312,9 @@
               out,
               userPassword,
               ownerPassword,
-              useReplace
+              useReplace,
+              allowPrint,
+              allowCopy
             );
             lastOutputPath = r.outputPath;
             resultText = `PDF chiffré en AES-128 (${r.pageCount} pages) → ${r.outputPath}`;
@@ -387,6 +393,8 @@
       </div>
       <span class="badge badge-ready">Natif Rust</span>
     </div>
+
+    <ToolGuideBanner toolId={tool.id} />
 
     <div class="panel wb-card">
       <FilePickerList
@@ -574,6 +582,14 @@
               <span>Mot de passe propriétaire (optionnel)</span>
               <input class="input" type="password" placeholder="Permissions complètes" bind:value={ownerPassword} />
             </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={allowPrint} />
+              <span>Autoriser l’impression</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={allowCopy} />
+              <span>Autoriser la copie de texte</span>
+            </label>
           {:else}
             <label class="field">
               <span>Mot de passe actuel du PDF</span>
@@ -608,6 +624,8 @@
           </span>
         </label>
       {/if}
+
+      <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={runTool}>

@@ -19,6 +19,7 @@ pub enum ModuleCategory {
     Media,
     Office,
     Latex,
+    Batch,
     Projects,
 }
 
@@ -389,6 +390,19 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             icon: "FileCode2",
             dependencies: &["tectonic / pdflatex (optionnel)"],
             backend_commands: &["latex_compile", "latex_status", "latex_templates"],
+            availability: Ready,
+            availability_note: None,
+            featured: true,
+        }),
+        desc(DescSpec {
+            id: "batch.queue",
+            name: "Traitement par lots (Batch)",
+            description:
+                "Traitez plusieurs PDF, images, vidéos ou pistes audio en une seule passe.",
+            category: Batch,
+            icon: "Layers",
+            dependencies: &["Natif Rust / FFmpeg (selon mode)"],
+            backend_commands: &["batch_run"],
             availability: Ready,
             availability_note: None,
             featured: true,

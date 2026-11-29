@@ -32,10 +32,16 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
-## v0.4.0 — Censure PDF, Lots & Détourage IA optionnel *(Prochaine étape)*
+## v0.4.0 — Vidéo Ultra-Rapide, Traitement par Lots & Ergonomie Guidée *(Accompli)*
+- **Compression Vidéo GPU / Multi-cœurs + Staging Zéro-Copie** : détection paresseuse des encodeurs matériels (`h264_nvenc`, `h264_amf`, `h264_qsv`) avec repli `libx264 -preset veryfast` / `ultrafast`, copie audio directe (`-c:a copy`), prise en charge `WebM VP9`, et `StagingFile` atomique dans le même dossier pour éviter toute double copie lente de gros fichiers.
+- **Traitement par lots (`batch.queue`)** : file multi-fichiers unifiée pour compresser plusieurs PDF, images, vidéos ou pistes audio d'un coup avec rapport consolidé et remplacement direct optionnel.
+- **Suivi en direct & Guides intégrés** : barre de progression temps réel (`ActiveJobProgress`) avec vitesse/Mo/annulation dans chaque atelier, permissions granulaires PDF AES-128 (`Impression` / `Copie`), guide d'accueil en 3 étapes, catalogue groupé par domaines et mode d'emploi détaillé par outil (`ToolGuideBanner`).
+
+---
+
+## v0.5.0 — Censure PDF, Signature & Détourage IA optionnel *(Prochaine étape)*
 - **Signature visuelle & certificat** : incrustation de signature certifiée PKCS#12.
 - **Censure (Redaction) physique réelle** : suppression définitive du texte et des objets sous-jacents dans les zones sélectionnées (et non simple masquage visuel).
-- **Traitement par lots (Batch Queue)** : glisser-déposer d’un dossier complet vers les pipelines Compression PDF, Conversion Images ou FFmpeg avec rapport consolidé.
 - **Détourage IA optionnel** : intégration paresseuse d’un runtime ONNX local (U²-Net) téléchargé uniquement sur consentement explicite de l’utilisateur, jamais au démarrage.
 
 ---

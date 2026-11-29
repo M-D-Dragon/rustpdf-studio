@@ -40,6 +40,8 @@
     <ToolsCatalog categoryFilter="office" />
   {:else if appStore.activeSection === 'latex'}
     <ToolsCatalog categoryFilter="latex" />
+  {:else if appStore.activeSection === 'batch'}
+    <ToolsCatalog categoryFilter="batch" />
   {:else if appStore.activeSection === 'projects'}
     <ProjectsView />
   {:else if appStore.activeSection === 'history'}

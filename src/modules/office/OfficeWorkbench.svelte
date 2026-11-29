@@ -10,6 +10,8 @@
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
+  import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
+  import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, AlertTriangle, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -134,6 +136,8 @@
       </div>
     {/if}
 
+    <ToolGuideBanner toolId={tool.id} />
+
     <div class="panel wb-card">
       <div class="opt-grid">
         <label class="field">
@@ -181,6 +185,8 @@
           <strong>Remplacer le fichier d’origine directement</strong> (supprime l’ancien fichier après création du nouveau fichier validé)
         </span>
       </label>
+
+      <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>

@@ -10,19 +10,23 @@
     FileSpreadsheet,
     FileCode2,
     FolderKanban,
+    Layers,
     ArrowRight,
     ShieldCheck,
     Clock,
+    HelpCircle,
   } from 'lucide-svelte';
 
   let localSearch = $state('');
+  let showGuide = $state(true);
 
   const categories: { id: NavSection; label: string; desc: string; icon: any; color: string }[] = [
-    { id: 'pdf', label: 'PDF', desc: 'Fusion, split, rendu, compression', icon: FileText, color: '#e85d3f' },
+    { id: 'pdf', label: 'PDF', desc: 'Fusion, split, compression, AES', icon: FileText, color: '#e85d3f' },
+    { id: 'media', label: 'Audio & Vidéo', desc: 'Compression rapide, GIF, découpe', icon: Film, color: '#a855f7' },
     { id: 'image', label: 'Images', desc: 'Formats, retouche, OCR, collage', icon: Image, color: '#38bdf8' },
-    { id: 'media', label: 'Audio & Vidéo', desc: 'FFmpeg, GIF, découpe, normalisation', icon: Film, color: '#a855f7' },
+    { id: 'batch', label: 'Traitement par lots', desc: 'Compresser plusieurs fichiers d’un coup', icon: Layers, color: '#06b6d4' },
     { id: 'office', label: 'Office', desc: 'CSV, Markdown, suite LibreOffice', icon: FileSpreadsheet, color: '#22c55e' },
-    { id: 'latex', label: 'LaTeX Studio', desc: 'Éditeur, modèles & compilation isolée', icon: FileCode2, color: '#f59e0b' },
+    { id: 'latex', label: 'LaTeX Studio', desc: 'Éditeur, modèles & compilation', icon: FileCode2, color: '#f59e0b' },
     { id: 'projects', label: 'Mes Projets', desc: 'Versions & pièces jointes locales', icon: FolderKanban, color: '#ec4899' },
   ];
 
@@ -85,17 +89,17 @@
     <div class="hero-side panel">
       <div class="side-title">{tr(appStore.language, 'quickAccess')}</div>
       <div class="quick-actions">
-        <button type="button" class="quick-btn" onclick={() => appStore.openTool('pdf.merge')}>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('media.video')}>
+          <Film size={16} />
+          <span>Compresser une Vidéo (rapide)</span>
+        </button>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('pdf.compress')}>
           <FileText size={16} />
-          <span>Fusionner des PDF</span>
+          <span>Compresser un PDF</span>
         </button>
-        <button type="button" class="quick-btn" onclick={() => appStore.openTool('pdf.to_images')}>
-          <Image size={16} />
-          <span>PDF vers Images</span>
-        </button>
-        <button type="button" class="quick-btn" onclick={() => appStore.openTool('latex.studio')}>
-          <FileCode2 size={16} />
-          <span>Ouvrir LaTeX Studio</span>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('batch.queue')}>
+          <Layers size={16} />
+          <span>Traitement par lots (Batch)</span>
         </button>
         <button type="button" class="quick-btn" onclick={() => appStore.navigate('settings')}>
           <ShieldCheck size={16} />
@@ -103,6 +107,44 @@
         </button>
       </div>
     </div>
+  </section>
+
+  <!-- Step-by-step App Onboarding Guide -->
+  <section class="panel onboarding-card">
+    <div class="onboarding-head">
+      <div class="onboarding-title">
+        <HelpCircle size={16} />
+        <span>Comment fonctionne RustPDF Studio ? (En 3 étapes)</span>
+      </div>
+      <button type="button" class="link-btn" onclick={() => (showGuide = !showGuide)}>
+        {showGuide ? 'Masquer le guide' : 'Afficher le guide'}
+      </button>
+    </div>
+    {#if showGuide}
+      <div class="onboarding-steps">
+        <div class="step-pill">
+          <span class="step-num">1</span>
+          <div>
+            <strong>Choisissez un outil ou une catégorie</strong>
+            <p>PDF, Vidéo/Audio, Images, Traitement par lots ou Office ci-dessous (ou via <code>Ctrl+K</code>).</p>
+          </div>
+        </div>
+        <div class="step-pill">
+          <span class="step-num">2</span>
+          <div>
+            <strong>Glissez vos fichiers & consultez l’aperçu</strong>
+            <p>Réglez vos options et vérifiez la taille estimée avant de lancer le traitement.</p>
+          </div>
+        </div>
+        <div class="step-pill">
+          <span class="step-num">3</span>
+          <div>
+            <strong>Validez avec progression en direct</strong>
+            <p>Suivez la barre d’avancement, exportez une copie ou cochez « Remplacer directement ».</p>
+          </div>
+        </div>
+      </div>
+    {/if}
   </section>
 
   <!-- Visual Category Strip -->
@@ -284,6 +326,74 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+
+  .onboarding-card {
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .onboarding-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .onboarding-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .onboarding-title :global(svg) {
+    color: var(--accent);
+  }
+
+  .onboarding-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 12px;
+  }
+
+  .step-pill {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .step-pill strong {
+    font-size: 12.5px;
+    display: block;
+    margin-bottom: 2px;
+  }
+
+  .step-pill p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+  }
+
+  .step-num {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
   }
 
   .side-title {

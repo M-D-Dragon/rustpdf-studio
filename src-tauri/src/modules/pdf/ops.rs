@@ -567,12 +567,30 @@ pub fn estimate_pdf(
     })
 }
 
-/// Encrypts a PDF with AES-128 using user and owner passwords.
+/// Encrypts a PDF with AES-128 using user/owner passwords and configurable permissions.
 pub fn protect_pdf(
     input: &Path,
     output_path: &Path,
     user_password: &str,
     owner_password: &str,
+) -> AppResult<u64> {
+    protect_pdf_with_permissions(
+        input,
+        output_path,
+        user_password,
+        owner_password,
+        true,
+        true,
+    )
+}
+
+pub fn protect_pdf_with_permissions(
+    input: &Path,
+    output_path: &Path,
+    user_password: &str,
+    owner_password: &str,
+    allow_print: bool,
+    allow_copy: bool,
 ) -> AppResult<u64> {
     if user_password.trim().is_empty() && owner_password.trim().is_empty() {
         return Err(AppError::Validation(
@@ -584,6 +602,13 @@ pub fn protect_pdf(
     } else {
         owner_password
     };
+    let mut perms = Permissions::empty();
+    if allow_print {
+        perms |= Permissions::PRINTABLE;
+    }
+    if allow_copy {
+        perms |= Permissions::COPYABLE;
+    }
     let mut doc = load_pdf(input)?;
     if doc.trailer.get(b"ID").is_err() {
         // PDF R3/R4 key derivation mixes the trailer /ID entry; generate one if missing.
@@ -608,7 +633,7 @@ pub fn protect_pdf(
         string_filter: b"StdCF".to_vec(),
         owner_password: owner,
         user_password,
-        permissions: Permissions::PRINTABLE | Permissions::COPYABLE,
+        permissions: perms,
     })
     .map_err(|e| AppError::Processing(format!("initialisation chiffrement échouée : {e}")))?;
 

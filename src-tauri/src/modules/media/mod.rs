@@ -5,8 +5,26 @@ use crate::storage::TempWorkspace;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::OnceCell;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+static HW_H264_ENCODER: OnceCell<Option<&'static str>> = OnceCell::const_new();
+
+fn apply_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +65,7 @@ pub struct VideoOptions {
     pub operation: String, // convert, compress, trim, frames, gif, extract_audio, resize
     pub output_format: String,
     pub crf: Option<u8>,
+    pub speed_preset: Option<String>, // auto (GPU or veryfast), ultrafast, fast, balanced
     pub start_sec: Option<f64>,
     pub duration_sec: Option<f64>,
     pub target_height: Option<u32>,
@@ -79,13 +98,53 @@ pub fn resolve_ffprobe(settings: &AppSettings) -> Option<PathBuf> {
     resolve_binary(None, &["ffprobe"])
 }
 
+/// Lazily probes hardware H.264 encoders (NVENC, AMF, QSV) only when video compression is requested.
+async fn detect_hw_h264_encoder(ffmpeg: &Path) -> Option<&'static str> {
+    *HW_H264_ENCODER
+        .get_or_init(|| async {
+            for candidate in ["h264_nvenc", "h264_amf", "h264_qsv"] {
+                let mut cmd = Command::new(ffmpeg);
+                apply_no_window(&mut cmd);
+                cmd.args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=128x128:d=0.04",
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    candidate,
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+                if let Ok(Ok(status)) =
+                    tokio::time::timeout(Duration::from_secs(3), cmd.status()).await
+                {
+                    if status.success() {
+                        return Some(candidate);
+                    }
+                }
+            }
+            None
+        })
+        .await
+}
+
 pub async fn probe_media(input: &Path, settings: &AppSettings) -> AppResult<MediaInfo> {
     let ffprobe = resolve_ffprobe(settings).ok_or_else(|| AppError::MissingEngine {
         engine: "FFprobe".into(),
         install_hint: "Installez FFmpeg (inclut ffprobe).".into(),
     })?;
 
-    let out = Command::new(ffprobe)
+    let mut cmd = Command::new(ffprobe);
+    apply_no_window(&mut cmd);
+    let out = cmd
         .args([
             "-v",
             "quiet",
@@ -157,6 +216,7 @@ async fn run_ffmpeg_with_progress<F>(
     ffmpeg: &Path,
     args: Vec<String>,
     duration_sec: f64,
+    label: &str,
     cancel: &CancelToken,
     mut on_progress: F,
 ) -> AppResult<()>
@@ -164,6 +224,7 @@ where
     F: FnMut(u8, String),
 {
     let mut cmd = Command::new(ffmpeg);
+    apply_no_window(&mut cmd);
     cmd.args([
         "-y",
         "-nostdin",
@@ -200,21 +261,62 @@ where
 
     if let Some(out_stream) = stdout {
         let mut lines = BufReader::new(out_stream).lines();
+        let mut cur_secs = 0.0f64;
+        let mut cur_speed = String::new();
+        let mut cur_bytes: u64 = 0;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut last_pct: u8 = 0;
+
         while let Ok(Some(line)) = lines.next_line().await {
             if cancel.is_cancelled() {
                 let _ = child.kill().await;
                 return Err(AppError::Cancelled);
             }
-            if let Some(us_str) = line.strip_prefix("out_time_us=") {
-                if let Ok(us) = us_str.trim().parse::<f64>() {
-                    if duration_sec > 0.0 {
-                        let secs = us / 1_000_000.0;
-                        let pct = ((secs / duration_sec) * 98.0).clamp(1.0, 99.0) as u8;
-                        on_progress(
-                            pct,
-                            format!("Traitement FFmpeg ({secs:.1}s / {duration_sec:.1}s)"),
-                        );
+            if let Some(v) = line.strip_prefix("out_time_us=") {
+                if let Ok(us) = v.trim().parse::<f64>() {
+                    if us >= 0.0 {
+                        cur_secs = us / 1_000_000.0;
                     }
+                }
+            } else if let Some(v) = line.strip_prefix("out_time_ms=") {
+                if let Ok(us) = v.trim().parse::<f64>() {
+                    if us >= 0.0 {
+                        cur_secs = us / 1_000_000.0;
+                    }
+                }
+            } else if let Some(v) = line.strip_prefix("speed=") {
+                let s = v.trim();
+                if s != "N/A" && !s.is_empty() {
+                    cur_speed = s.to_string();
+                }
+            } else if let Some(v) = line.strip_prefix("total_size=") {
+                if let Ok(b) = v.trim().parse::<u64>() {
+                    cur_bytes = b;
+                }
+            } else if line.starts_with("progress=") {
+                let pct = if duration_sec > 0.0 {
+                    ((cur_secs / duration_sec) * 97.0).clamp(2.0, 99.0) as u8
+                } else {
+                    (last_pct + 2).clamp(6, 94)
+                };
+                if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_pct = pct;
+                    last_emit = Instant::now();
+                    let mb = cur_bytes as f64 / (1024.0 * 1024.0);
+                    let speed_part = if cur_speed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {cur_speed}")
+                    };
+                    let time_part = if duration_sec > 0.0 {
+                        format!("{cur_secs:.0}s / {duration_sec:.0}s")
+                    } else {
+                        format!("{cur_secs:.0}s")
+                    };
+                    on_progress(
+                        pct,
+                        format!("{label} ({time_part}{speed_part} · {mb:.1} Mo)"),
+                    );
                 }
             }
         }
@@ -255,6 +357,7 @@ where
             "aucun fichier audio/vidéo sélectionné".into(),
         ));
     }
+    on_progress(2, "Analyse audio FFprobe...".into());
     let ffmpeg = resolve_ffmpeg(settings)?;
     let duration = probe_media(&inputs[0], settings)
         .await
@@ -313,9 +416,141 @@ where
     }
     args.push(output_path.to_string_lossy().to_string());
 
-    on_progress(5, "Démarrage FFmpeg Audio...".into());
-    run_ffmpeg_with_progress(&ffmpeg, args, duration, cancel, on_progress).await?;
+    on_progress(5, "Traitement Audio FFmpeg...".into());
+    run_ffmpeg_with_progress(
+        &ffmpeg,
+        args,
+        duration,
+        "Encodage Audio",
+        cancel,
+        on_progress,
+    )
+    .await?;
     Ok(std::fs::metadata(output_path)?.len())
+}
+
+/// Builds fast video compression/resize FFmpeg arguments using either GPU acceleration or multithreaded x264/VP9.
+pub fn build_compress_args(
+    input: &Path,
+    output_path: &Path,
+    opts: &VideoOptions,
+    hw_encoder: Option<&str>,
+    copy_audio: bool,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(start) = opts.start_sec.filter(|s| *s > 0.0) {
+        args.extend(["-ss".into(), format!("{start:.3}")]);
+    }
+    args.extend(["-i".into(), input.to_string_lossy().to_string()]);
+    if let Some(dur) = opts.duration_sec.filter(|d| *d > 0.0) {
+        args.extend(["-t".into(), format!("{dur:.3}")]);
+    }
+
+    let crf = opts.crf.unwrap_or(26).clamp(16, 40);
+    let ext = output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+
+    if ext == "webm" {
+        args.extend([
+            "-vf".into(),
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
+            "-c:v".into(),
+            "libvpx-vp9".into(),
+            "-crf".into(),
+            crf.to_string(),
+            "-b:v".into(),
+            "0".into(),
+            "-deadline".into(),
+            "realtime".into(),
+            "-cpu-used".into(),
+            "4".into(),
+            "-row-mt".into(),
+            "1".into(),
+            "-c:a".into(),
+            "libopus".into(),
+        ]);
+        args.push(output_path.to_string_lossy().to_string());
+        return args;
+    }
+
+    let speed = opts.speed_preset.as_deref().unwrap_or("auto");
+    let use_hw = if speed == "auto" { hw_encoder } else { None };
+
+    args.extend([
+        "-vf".into(),
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p".into(),
+    ]);
+    match use_hw {
+        Some("h264_nvenc") => {
+            args.extend([
+                "-c:v".into(),
+                "h264_nvenc".into(),
+                "-preset".into(),
+                "p3".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                crf.to_string(),
+                "-b:v".into(),
+                "0".into(),
+            ]);
+        }
+        Some("h264_amf") => {
+            args.extend([
+                "-c:v".into(),
+                "h264_amf".into(),
+                "-quality".into(),
+                "speed".into(),
+                "-rc".into(),
+                "cqp".into(),
+                "-qp_i".into(),
+                crf.to_string(),
+                "-qp_p".into(),
+                crf.to_string(),
+            ]);
+        }
+        Some("h264_qsv") => {
+            args.extend([
+                "-c:v".into(),
+                "h264_qsv".into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-global_quality".into(),
+                crf.to_string(),
+            ]);
+        }
+        _ => {
+            let x264_preset = match speed {
+                "ultrafast" => "ultrafast",
+                "balanced" => "fast",
+                _ => "veryfast",
+            };
+            args.extend([
+                "-c:v".into(),
+                "libx264".into(),
+                "-preset".into(),
+                x264_preset.into(),
+                "-crf".into(),
+                crf.to_string(),
+                "-threads".into(),
+                "0".into(),
+            ]);
+        }
+    }
+
+    if copy_audio {
+        args.extend(["-c:a".into(), "copy".into()]);
+    } else {
+        args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "128k".into()]);
+    }
+    if ext == "mp4" || ext == "mov" {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    args.push(output_path.to_string_lossy().to_string());
+    args
 }
 
 pub async fn process_video<F>(
@@ -329,11 +564,19 @@ pub async fn process_video<F>(
 where
     F: FnMut(u8, String),
 {
+    on_progress(2, "Analyse vidéo & sélection moteur rapide...".into());
     let ffmpeg = resolve_ffmpeg(settings)?;
-    let duration = probe_media(input, settings)
-        .await
-        .map(|m| m.duration_sec)
-        .unwrap_or(0.0);
+    let info = probe_media(input, settings).await.ok();
+    let duration = info.as_ref().map(|m| m.duration_sec).unwrap_or(0.0);
+    let audio_codec = info
+        .as_ref()
+        .and_then(|m| m.streams.iter().find(|s| s.codec_type == "audio"))
+        .map(|s| s.codec_name.to_ascii_lowercase())
+        .unwrap_or_default();
+    let copy_audio = matches!(
+        audio_codec.as_str(),
+        "aac" | "mp3" | "ac3" | "eac3" | "alac" | ""
+    );
 
     if opts.operation == "frames" {
         let fps = opts.fps.unwrap_or(1).clamp(1, 30);
@@ -350,7 +593,15 @@ where
             pattern.to_string_lossy().to_string(),
         ];
         on_progress(5, "Extraction des images (frames)...".into());
-        run_ffmpeg_with_progress(&ffmpeg, args, duration, cancel, on_progress).await?;
+        run_ffmpeg_with_progress(
+            &ffmpeg,
+            args,
+            duration,
+            "Extraction frames",
+            cancel,
+            on_progress,
+        )
+        .await?;
         let mut files = Vec::new();
         for entry in std::fs::read_dir(output_path)? {
             let p = entry?.path();
@@ -387,7 +638,8 @@ where
             palette.to_string_lossy().to_string(),
         ]);
         on_progress(10, "Génération de la palette GIF...".into());
-        run_ffmpeg_with_progress(&ffmpeg, p_args, duration, cancel, |_, _| {}).await?;
+        run_ffmpeg_with_progress(&ffmpeg, p_args, duration, "Palette GIF", cancel, |_, _| {})
+            .await?;
 
         let mut g_args = Vec::new();
         if let Some(start) = opts.start_sec.filter(|s| *s > 0.0) {
@@ -406,7 +658,56 @@ where
             output_path.to_string_lossy().to_string(),
         ]);
         on_progress(45, "Encodage du GIF...".into());
-        run_ffmpeg_with_progress(&ffmpeg, g_args, duration, cancel, on_progress).await?;
+        run_ffmpeg_with_progress(
+            &ffmpeg,
+            g_args,
+            duration,
+            "Encodage GIF",
+            cancel,
+            on_progress,
+        )
+        .await?;
+        return Ok(vec![output_path.to_string_lossy().to_string()]);
+    }
+
+    if opts.operation == "compress" {
+        let hw = if opts.speed_preset.as_deref().unwrap_or("auto") == "auto" {
+            detect_hw_h264_encoder(&ffmpeg).await
+        } else {
+            None
+        };
+        let label = match hw {
+            Some(enc) => format!("Compression GPU ({enc})"),
+            None => "Compression H.264 rapide".into(),
+        };
+        on_progress(5, format!("{label} — démarrage..."));
+        let primary_args = build_compress_args(input, output_path, opts, hw, copy_audio);
+        let res = run_ffmpeg_with_progress(
+            &ffmpeg,
+            primary_args,
+            duration,
+            &label,
+            cancel,
+            &mut on_progress,
+        )
+        .await;
+        if let Err(err) = res {
+            if matches!(err, AppError::Cancelled) || hw.is_none() {
+                return Err(err);
+            }
+            // Fallback cleanly to multithreaded CPU x264 if GPU driver rejected input stream
+            on_progress(6, "Bascule automatique vers libx264 rapide (CPU)...".into());
+            let cpu_args = build_compress_args(input, output_path, opts, None, false);
+            run_ffmpeg_with_progress(
+                &ffmpeg,
+                cpu_args,
+                duration,
+                "Compression H.264 CPU",
+                cancel,
+                on_progress,
+            )
+            .await?;
+        }
         return Ok(vec![output_path.to_string_lossy().to_string()]);
     }
 
@@ -423,28 +724,82 @@ where
         "extract_audio" => {
             args.push("-vn".into());
         }
-        "compress" => {
-            let crf = opts.crf.unwrap_or(26).clamp(16, 40);
-            args.extend([
-                "-c:v".into(),
-                "libx264".into(),
-                "-crf".into(),
-                crf.to_string(),
-                "-preset".into(),
-                "medium".into(),
-                "-c:a".into(),
-                "aac".into(),
-            ]);
-        }
         "resize" => {
             let h = opts.target_height.unwrap_or(720).clamp(144, 2160);
-            args.extend(["-vf".into(), format!("scale=-2:{h}")]);
+            args.extend([
+                "-vf".into(),
+                format!("scale=-2:{h}:flags=fast_bilinear,format=yuv420p"),
+                "-c:v".into(),
+                "libx264".into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-crf".into(),
+                "23".into(),
+                "-threads".into(),
+                "0".into(),
+                "-c:a".into(),
+                if copy_audio { "copy" } else { "aac" }.into(),
+            ]);
         }
-        _ => {}
+        _ => {
+            args.extend(["-threads".into(), "0".into()]);
+        }
     }
 
     args.push(output_path.to_string_lossy().to_string());
-    on_progress(5, "Traitement FFmpeg Vidéo...".into());
-    run_ffmpeg_with_progress(&ffmpeg, args, duration, cancel, on_progress).await?;
+    on_progress(5, "Traitement Vidéo FFmpeg...".into());
+    run_ffmpeg_with_progress(
+        &ffmpeg,
+        args,
+        duration,
+        "Traitement Vidéo",
+        cancel,
+        on_progress,
+    )
+    .await?;
     Ok(vec![output_path.to_string_lossy().to_string()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compress_args_use_fast_presets_gpu_or_veryfast_and_webm_vp9() {
+        let opts = VideoOptions {
+            operation: "compress".into(),
+            output_format: "mp4".into(),
+            crf: Some(26),
+            speed_preset: Some("auto".into()),
+            start_sec: None,
+            duration_sec: None,
+            target_height: None,
+            fps: None,
+        };
+        let cpu_args =
+            build_compress_args(Path::new("in.mp4"), Path::new("out.mp4"), &opts, None, true);
+        assert!(cpu_args.windows(2).any(|w| w == ["-preset", "veryfast"]));
+        assert!(cpu_args.windows(2).any(|w| w == ["-c:a", "copy"]));
+        assert!(cpu_args
+            .windows(2)
+            .any(|w| w == ["-movflags", "+faststart"]));
+
+        let gpu_args = build_compress_args(
+            Path::new("in.mp4"),
+            Path::new("out.mp4"),
+            &opts,
+            Some("h264_nvenc"),
+            true,
+        );
+        assert!(gpu_args.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+
+        let webm_args = build_compress_args(
+            Path::new("in.mp4"),
+            Path::new("out.webm"),
+            &opts,
+            Some("h264_nvenc"),
+            true,
+        );
+        assert!(webm_args.windows(2).any(|w| w == ["-c:v", "libvpx-vp9"]));
+    }
 }

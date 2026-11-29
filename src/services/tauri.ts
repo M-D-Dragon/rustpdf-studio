@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-export type ModuleCategory = 'pdf' | 'image' | 'media' | 'office' | 'latex' | 'projects';
+export type ModuleCategory = 'pdf' | 'image' | 'media' | 'office' | 'latex' | 'batch' | 'projects';
 export type AvailabilityState = 'ready' | 'missing_dependency' | 'planned';
 export type JobStatus = 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
 
@@ -292,10 +292,38 @@ export interface VideoOptions {
   operation: string;
   outputFormat: string;
   crf?: number | null;
+  speedPreset?: string | null;
   startSec?: number | null;
   durationSec?: number | null;
   targetHeight?: number | null;
   fps?: number | null;
+}
+
+export interface BatchOptions {
+  format?: string | null;
+  quality?: number | null;
+  maxWidth?: number | null;
+  crf?: number | null;
+  speedPreset?: string | null;
+  bitrateKbps?: number | null;
+}
+
+export interface BatchItemResult {
+  inputPath: string;
+  outputPath: string | null;
+  inputBytes: number;
+  outputBytes: number;
+  success: boolean;
+  error: string | null;
+}
+
+export interface BatchReport {
+  totalFiles: number;
+  succeeded: number;
+  failed: number;
+  totalInputBytes: number;
+  totalOutputBytes: number;
+  items: BatchItemResult[];
 }
 
 export interface OfficeConversionResult {
@@ -410,7 +438,9 @@ export const api = {
     outputPath: string | null,
     userPassword: string,
     ownerPassword: string,
-    replaceOriginal = false
+    replaceOriginal = false,
+    allowPrint = true,
+    allowCopy = true
   ) =>
     invoke<PdfFileResult>('pdf_protect', {
       input,
@@ -418,6 +448,8 @@ export const api = {
       replaceOriginal,
       userPassword,
       ownerPassword,
+      allowPrint,
+      allowCopy,
     }),
   pdfUnlock: (
     input: string,
@@ -579,5 +611,21 @@ export const api = {
       outputPdfPath,
       engine,
       projectId,
+    }),
+
+  // Phase 8: Batch Queue
+  batchRun: (
+    mode: string,
+    inputs: string[],
+    outputDir: string | null,
+    replaceOriginal: boolean,
+    options: BatchOptions
+  ) =>
+    invoke<BatchReport>('batch_run', {
+      mode,
+      inputs,
+      outputDir,
+      replaceOriginal,
+      options,
     }),
 };

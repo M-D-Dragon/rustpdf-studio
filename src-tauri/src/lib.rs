@@ -85,6 +85,7 @@ pub fn run() {
             commands::office::office_get_status,
             commands::office::office_estimate,
             commands::office::office_convert,
+            commands::batch::batch_run,
             commands::latex::latex_status,
             commands::latex::latex_templates,
             commands::latex::latex_compile,

@@ -4,6 +4,8 @@
   import { api, formatBackendError, type ImageEstimate } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
+  import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
+  import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -188,6 +190,8 @@
       </span>
     </div>
 
+    <ToolGuideBanner toolId={tool.id} />
+
     <div class="panel wb-card">
       <FilePickerList
         bind:files
@@ -328,6 +332,8 @@
           </span>
         </label>
       {/if}
+
+      <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
         {#if tool.id === 'image.ocr'}

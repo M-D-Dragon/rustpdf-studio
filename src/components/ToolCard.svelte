@@ -17,6 +17,7 @@
     media: 'Audio & Vidéo',
     office: 'Office',
     latex: 'LaTeX',
+    batch: 'Traitement par lots',
     projects: 'Projets',
   };
 
@@ -26,6 +27,7 @@
     media: '#a855f7',
     office: '#22c55e',
     latex: '#f59e0b',
+    batch: '#06b6d4',
     projects: '#ec4899',
   };
 

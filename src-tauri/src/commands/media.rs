@@ -5,7 +5,7 @@ use crate::modules::media::{
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
-use crate::storage::{commit_output_replacing, sibling_output_path, TempWorkspace};
+use crate::storage::{sibling_output_path, StagingFile};
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
@@ -53,21 +53,34 @@ pub async fn audio_process(
         PathValidator::validate_output_path(raw_out)?
     };
 
-    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "media_audio")?;
-    let work_out = if replace {
-        ws.child(&format!(
-            "output.{}",
-            options.output_format.trim_start_matches('.')
-        ))
+    // Write to same-directory staging file when replacing so final commit is an atomic rename.
+    let staging = if replace {
+        Some(StagingFile::for_target(&final_out)?)
     } else {
-        final_out.clone()
+        None
     };
+    let work_out = staging
+        .as_ref()
+        .map(|s| s.path().to_path_buf())
+        .unwrap_or_else(|| final_out.clone());
 
     let (job, token) = state
         .jobs
         .register_job("media.audio", "Traitement Audio FFmpeg");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
+
+    jobs.update_progress(
+        Some(&app),
+        &job.id,
+        JobUpdate {
+            status: JobStatus::Running,
+            progress: 1,
+            message: "Initialisation Audio FFmpeg...".into(),
+            output_path: None,
+            error_message: None,
+        },
+    );
 
     let app_clone = app.clone();
     let job_id = job.id.clone();
@@ -97,8 +110,8 @@ pub async fn audio_process(
 
     match res {
         Ok(bytes) => {
-            let final_bytes = if replace {
-                commit_output_replacing(&work_out, &validated[0], &final_out, true)?
+            let final_bytes = if let Some(st) = staging {
+                st.commit_and_replace(&validated[0], &final_out, true)?
             } else {
                 bytes
             };
@@ -125,15 +138,28 @@ pub async fn audio_process(
             Ok(out_str)
         }
         Err(err) => {
+            let cancelled = matches!(err, AppError::Cancelled);
             jobs.update_progress(
                 Some(&app),
                 &job.id,
                 JobUpdate {
-                    status: JobStatus::Failed,
+                    status: if cancelled {
+                        JobStatus::Cancelled
+                    } else {
+                        JobStatus::Failed
+                    },
                     progress: 0,
-                    message: "Échec".into(),
+                    message: if cancelled {
+                        "Annulé par l'utilisateur".into()
+                    } else {
+                        "Échec".into()
+                    },
                     output_path: None,
-                    error_message: Some(err.to_string()),
+                    error_message: if cancelled {
+                        None
+                    } else {
+                        Some(err.to_string())
+                    },
                 },
             );
             Err(err)
@@ -173,21 +199,34 @@ pub async fn video_process(
         PathValidator::validate_output_path(raw_out)?
     };
 
-    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "media_video")?;
-    let work_out = if replace {
-        ws.child(&format!(
-            "output.{}",
-            options.output_format.trim_start_matches('.')
-        ))
+    // Write FFmpeg directly to a sibling staging file when replacing to avoid double-copying multi-GB files.
+    let staging = if replace {
+        Some(StagingFile::for_target(&final_out)?)
     } else {
-        final_out.clone()
+        None
     };
+    let work_out = staging
+        .as_ref()
+        .map(|s| s.path().to_path_buf())
+        .unwrap_or_else(|| final_out.clone());
 
     let (job, token) = state
         .jobs
         .register_job("media.video", "Traitement Vidéo FFmpeg");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
+
+    jobs.update_progress(
+        Some(&app),
+        &job.id,
+        JobUpdate {
+            status: JobStatus::Running,
+            progress: 1,
+            message: "Démarrage FFmpeg...".into(),
+            output_path: None,
+            error_message: None,
+        },
+    );
 
     let app_clone = app.clone();
     let job_id = job.id.clone();
@@ -217,8 +256,8 @@ pub async fn video_process(
 
     match res {
         Ok(mut files) => {
-            if replace {
-                let _ = commit_output_replacing(&work_out, &in_path, &final_out, true)?;
+            if let Some(st) = staging {
+                let _ = st.commit_and_replace(&in_path, &final_out, true)?;
                 files = vec![final_out.to_string_lossy().to_string()];
             }
             jobs.update_progress(
@@ -244,15 +283,28 @@ pub async fn video_process(
             Ok(files)
         }
         Err(err) => {
+            let cancelled = matches!(err, AppError::Cancelled);
             jobs.update_progress(
                 Some(&app),
                 &job.id,
                 JobUpdate {
-                    status: JobStatus::Failed,
+                    status: if cancelled {
+                        JobStatus::Cancelled
+                    } else {
+                        JobStatus::Failed
+                    },
                     progress: 0,
-                    message: "Échec".into(),
+                    message: if cancelled {
+                        "Annulé par l'utilisateur".into()
+                    } else {
+                        "Échec".into()
+                    },
                     output_path: None,
-                    error_message: Some(err.to_string()),
+                    error_message: if cancelled {
+                        None
+                    } else {
+                        Some(err.to_string())
+                    },
                 },
             );
             Err(err)

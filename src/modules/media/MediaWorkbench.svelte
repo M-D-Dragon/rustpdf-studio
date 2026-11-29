@@ -4,6 +4,8 @@
   import { api, formatBackendError, type MediaInfo } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
+  import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
+  import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, Info, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -25,7 +27,8 @@
   // Video opts
   let videoOp = $state('convert');
   let videoFormat = $state('mp4');
-  let crf = $state(24);
+  let crf = $state(26);
+  let speedPreset = $state('auto');
   let targetHeight = $state(720);
   let fps = $state(12);
 
@@ -202,6 +205,7 @@
               operation: videoOp,
               outputFormat: ext,
               crf,
+              speedPreset,
               startSec: startSec > 0 ? startSec : null,
               durationSec: durationSec > 0 ? durationSec : null,
               targetHeight,
@@ -210,9 +214,29 @@
             useReplace
           );
           lastOutputPath = list[0];
-          resultText = useReplace
-            ? `Vidéo remplacée directement → ${list[0]}`
-            : `Sortie générée → ${list[0]}`;
+          const prevSize = mediaInfo?.fileSize ?? 0;
+          try {
+            const nextInfo = await api.mediaProbe(list[0]);
+            if (useReplace) {
+              files = [list[0]];
+              mediaInfo = nextInfo;
+            }
+            const gain =
+              prevSize > 0 && nextInfo.fileSize < prevSize
+                ? ` (-${Math.round(((prevSize - nextInfo.fileSize) / prevSize) * 100)}%)`
+                : '';
+            const cmp =
+              prevSize > 0
+                ? `${fmtBytes(prevSize)} → ${fmtBytes(nextInfo.fileSize)}${gain}`
+                : fmtBytes(nextInfo.fileSize);
+            resultText = useReplace
+              ? `Vidéo remplacée directement (${cmp}) → ${list[0]}`
+              : `Sortie générée (${cmp}) → ${list[0]}`;
+          } catch {
+            resultText = useReplace
+              ? `Vidéo remplacée directement → ${list[0]}`
+              : `Sortie générée → ${list[0]}`;
+          }
         }
       }
       if (resultText) {
@@ -244,6 +268,8 @@
         {tool.availability === 'ready' ? 'FFmpeg prêt · Taille illimitée' : 'FFmpeg requis'}
       </span>
     </div>
+
+    <ToolGuideBanner toolId={tool.id} />
 
     <div class="panel wb-card">
       <FilePickerList
@@ -337,7 +363,15 @@
           {/if}
           {#if videoOp === 'compress'}
             <label class="field">
-              <span>Qualité CRF ({crf}, plus bas = meilleur)</span>
+              <span>Vitesse d’encodage</span>
+              <select class="select" bind:value={speedPreset}>
+                <option value="auto">Auto (GPU matériel si dispo / veryfast)</option>
+                <option value="ultrafast">Ultra-rapide (CPU ultrafast)</option>
+                <option value="balanced">Qualité équilibrée (CPU fast)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Qualité CRF ({crf} — plus bas = meilleur, 26 recommandé)</span>
               <input type="range" min="16" max="38" bind:value={crf} />
             </label>
           {/if}
@@ -387,6 +421,8 @@
           </span>
         </label>
       {/if}
+
+      <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>

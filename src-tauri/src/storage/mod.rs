@@ -163,6 +163,92 @@ pub fn commit_output_replacing(
     Ok(out_bytes)
 }
 
+/// Same-directory RAII staging file for zero-copy atomic replacement of large files (e.g. multi-GB videos).
+pub struct StagingFile {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl StagingFile {
+    pub fn for_target(final_target: &Path) -> AppResult<Self> {
+        if let Some(parent) = final_target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let parent = final_target
+            .parent()
+            .ok_or_else(|| AppError::InvalidPath("dossier cible introuvable".into()))?;
+        let stem = final_target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("output");
+        let ext = final_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("tmp");
+        let id = Uuid::new_v4().simple().to_string();
+        let path = parent.join(format!(".{stem}.rps_{}.{ext}", &id[..10]));
+        Ok(Self {
+            path,
+            committed: false,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Atomically moves the verified staging file onto `final_target`, removing `original_input` after success.
+    pub fn commit_and_replace(
+        mut self,
+        original_input: &Path,
+        final_target: &Path,
+        delete_original: bool,
+    ) -> AppResult<u64> {
+        let meta = fs::metadata(&self.path)?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(AppError::Processing(
+                "le fichier généré est vide ou introuvable".into(),
+            ));
+        }
+
+        // If replacing the exact same path, move original to a backup first so rename is atomic and reversible on error.
+        let mut backup_path: Option<PathBuf> = None;
+        if original_input == final_target && final_target.exists() {
+            let bak = final_target.with_extension(format!(
+                "rps_bak_{}",
+                &Uuid::new_v4().simple().to_string()[..8]
+            ));
+            fs::rename(final_target, &bak)?;
+            backup_path = Some(bak);
+        } else if final_target.exists() {
+            fs::remove_file(final_target)?;
+        }
+
+        if let Err(err) = fs::rename(&self.path, final_target) {
+            if let Some(bak) = backup_path {
+                let _ = fs::rename(bak, final_target);
+            }
+            return Err(err.into());
+        }
+        self.committed = true;
+
+        if let Some(bak) = backup_path {
+            let _ = fs::remove_file(bak);
+        } else if delete_original && original_input.exists() && original_input != final_target {
+            let _ = fs::remove_file(original_input);
+        }
+        Ok(fs::metadata(final_target)?.len())
+    }
+}
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        if !self.committed && self.path.exists() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Builds the output path when `replace_original` is active, preserving stem & folder with `new_ext`.
 pub fn sibling_output_path(original_input: &Path, new_ext: &str) -> AppResult<PathBuf> {
     let parent = original_input
@@ -191,6 +277,34 @@ mod tests {
             assert!(path_copy.exists());
         }
         assert!(!path_copy.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn staging_file_replaces_same_and_cross_ext_atomically() {
+        let base = std::env::temp_dir().join("rustpdf_studio_test_staging");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let src_mkv = base.join("clip.mkv");
+        fs::write(&src_mkv, b"old-mkv-bytes").unwrap();
+        let target_mp4 = base.join("clip.mp4");
+        let st = StagingFile::for_target(&target_mp4).unwrap();
+        fs::write(st.path(), b"new-mp4-bytes").unwrap();
+        let written = st.commit_and_replace(&src_mkv, &target_mp4, true).unwrap();
+        assert_eq!(written, 13);
+        assert!(!src_mkv.exists());
+        assert_eq!(fs::read(&target_mp4).unwrap(), b"new-mp4-bytes");
+
+        // Now overwrite exact same file path
+        let st2 = StagingFile::for_target(&target_mp4).unwrap();
+        fs::write(st2.path(), b"compressed-mp4").unwrap();
+        let written2 = st2
+            .commit_and_replace(&target_mp4, &target_mp4, true)
+            .unwrap();
+        assert_eq!(written2, 14);
+        assert_eq!(fs::read(&target_mp4).unwrap(), b"compressed-mp4");
+
         let _ = fs::remove_dir_all(&base);
     }
 }
