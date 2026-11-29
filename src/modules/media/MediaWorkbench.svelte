@@ -27,6 +27,7 @@
     outputFormat: string;
     crf: number;
     speedPreset: string;
+    compressHeight: number | null;
     targetHeight: number;
     fps: number;
     startSec: number;
@@ -56,6 +57,7 @@
   let videoFormat = $state('mp4');
   let crf = $state(26);
   let speedPreset = $state('auto');
+  let compressHeight = $state<number | null>(null);
   let targetHeight = $state(720);
   let fps = $state(12);
 
@@ -78,6 +80,7 @@
       outputFormat: videoFormat,
       crf,
       speedPreset,
+      compressHeight,
       targetHeight,
       fps,
       startSec,
@@ -102,6 +105,7 @@
       outputFormat: videoFormat,
       crf,
       speedPreset,
+      compressHeight,
       targetHeight,
       fps,
       startSec,
@@ -162,9 +166,16 @@
     }
     if (cfg.operation === 'compress') {
       const factor = Math.pow(0.84, cfg.crf - 18);
-      const est = Math.max(baseBytes * 0.08, baseBytes * factor);
+      const scaleArea =
+        cfg.compressHeight && srcH > 0
+          ? Math.min(1, (cfg.compressHeight * cfg.compressHeight) / (srcH * srcH))
+          : 1;
+      const est = Math.max(baseBytes * 0.06, baseBytes * factor * scaleArea);
+      const resLabel = cfg.compressHeight
+        ? `${Math.round((srcW * cfg.compressHeight) / Math.max(1, srcH))}×${cfg.compressHeight} px`
+        : `${srcW}×${srcH} px`;
       return {
-        summary: `H.264/VP9 CRF ${cfg.crf} · ${srcW}×${srcH} px · ${effDur.toFixed(1)}s`,
+        summary: `H.264/VP9 CRF ${cfg.crf} · ${resLabel} · ${effDur.toFixed(1)}s`,
         minBytes: est * 0.6,
         maxBytes: Math.min(baseBytes, est * 1.45),
       };
@@ -340,7 +351,12 @@
               speedPreset: cfg.speedPreset,
               startSec: cfg.startSec > 0 ? cfg.startSec : null,
               durationSec: cfg.durationSec > 0 ? cfg.durationSec : null,
-              targetHeight: cfg.targetHeight,
+              targetHeight:
+                cfg.operation === 'compress'
+                  ? cfg.compressHeight
+                  : cfg.operation === 'resize' || cfg.operation === 'gif'
+                    ? cfg.targetHeight
+                    : null,
               fps: cfg.fps,
             },
           };
@@ -398,7 +414,12 @@
               speedPreset,
               startSec: startSec > 0 ? startSec : null,
               durationSec: durationSec > 0 ? durationSec : null,
-              targetHeight,
+              targetHeight:
+                videoOp === 'compress'
+                  ? compressHeight
+                  : videoOp === 'resize' || videoOp === 'gif'
+                    ? targetHeight
+                    : null,
               fps,
             },
             useReplace
@@ -577,6 +598,16 @@
             </label>
           {/if}
           {#if videoOp === 'compress'}
+            <label class="field">
+              <span>Résolution cible</span>
+              <select class="select" bind:value={compressHeight}>
+                <option value={null}>Conserver l’origine</option>
+                <option value={1080}>1080p (Full HD)</option>
+                <option value={720}>720p (HD — plus léger & rapide)</option>
+                <option value={480}>480p (SD)</option>
+                <option value={360}>360p (Compact)</option>
+              </select>
+            </label>
             <label class="field">
               <span>Vitesse d’encodage</span>
               <select class="select" bind:value={speedPreset}>

@@ -21,6 +21,7 @@
   let maxWidth = $state<number | null>(null);
   let crf = $state(26);
   let speedPreset = $state('auto');
+  let targetHeight = $state<number | null>(null);
   let bitrateKbps = $state(192);
 
   const modeConfig = {
@@ -79,6 +80,7 @@
         maxWidth: maxWidth || null,
         crf,
         speedPreset,
+        targetHeight: mode === 'video_compress' ? targetHeight : null,
         bitrateKbps,
       });
       report = res;
@@ -141,6 +143,16 @@
               <option value="auto">Auto (GPU matériel ou veryfast)</option>
               <option value="ultrafast">Ultra-rapide CPU</option>
               <option value="balanced">Qualité équilibrée (fast)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Résolution cible</span>
+            <select class="select" bind:value={targetHeight}>
+              <option value={null}>Conserver l’origine</option>
+              <option value={1080}>1080p (Full HD)</option>
+              <option value={720}>720p (HD — plus léger & rapide)</option>
+              <option value={480}>480p (SD)</option>
+              <option value={360}>360p (Compact)</option>
             </select>
           </label>
           <label class="field">

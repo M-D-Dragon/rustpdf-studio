@@ -18,6 +18,7 @@ pub struct BatchOptions {
     pub max_width: Option<u32>,
     pub crf: Option<u8>,
     pub speed_preset: Option<String>,
+    pub target_height: Option<u32>,
     pub bitrate_kbps: Option<u32>,
 }
 
@@ -253,7 +254,7 @@ pub async fn batch_run(
                     speed_preset: options.speed_preset.clone(),
                     start_sec: None,
                     duration_sec: None,
-                    target_height: None,
+                    target_height: options.target_height,
                     fps: None,
                 };
                 let app_c = app.clone();

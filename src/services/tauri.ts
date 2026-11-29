@@ -345,6 +345,7 @@ export interface BatchOptions {
   maxWidth?: number | null;
   crf?: number | null;
   speedPreset?: string | null;
+  targetHeight?: number | null;
   bitrateKbps?: number | null;
 }
 

@@ -447,6 +447,13 @@ pub fn build_compress_args(
     }
 
     let crf = opts.crf.unwrap_or(26).clamp(16, 40);
+    let scale_filter = match opts.target_height.filter(|&h| h >= 144) {
+        Some(h) => {
+            let even_h = (h.clamp(144, 2160) / 2) * 2;
+            format!("scale=-2:{even_h}:flags=fast_bilinear")
+        }
+        None => "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string(),
+    };
     let ext = output_path
         .extension()
         .and_then(|e| e.to_str())
@@ -456,7 +463,7 @@ pub fn build_compress_args(
     if ext == "webm" {
         args.extend([
             "-vf".into(),
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
+            scale_filter,
             "-c:v".into(),
             "libvpx-vp9".into(),
             "-crf".into(),
@@ -479,10 +486,7 @@ pub fn build_compress_args(
     let speed = opts.speed_preset.as_deref().unwrap_or("auto");
     let use_hw = if speed == "auto" { hw_encoder } else { None };
 
-    args.extend([
-        "-vf".into(),
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p".into(),
-    ]);
+    args.extend(["-vf".into(), format!("{scale_filter},format=yuv420p")]);
     match use_hw {
         Some("h264_nvenc") => {
             args.extend([
@@ -801,5 +805,18 @@ mod tests {
             true,
         );
         assert!(webm_args.windows(2).any(|w| w == ["-c:v", "libvpx-vp9"]));
+
+        let scaled_opts = VideoOptions {
+            target_height: Some(720),
+            ..opts
+        };
+        let scaled_args = build_compress_args(
+            Path::new("in.mp4"),
+            Path::new("out.mp4"),
+            &scaled_opts,
+            None,
+            true,
+        );
+        assert!(scaled_args.iter().any(|a| a.contains("scale=-2:720")));
     }
 }
