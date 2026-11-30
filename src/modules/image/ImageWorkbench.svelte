@@ -41,8 +41,14 @@
   let ocrLang = $state('fra+eng');
   let bgTolerance = $state(38);
 
+  let isTransformTool = $derived(
+    tool
+      ? ['image.convert', 'image.resize', 'image.filters', 'image.transform'].includes(tool.id)
+      : false
+  );
+
   let canReplaceInPlace = $derived(
-    tool?.id === 'image.transform' || tool?.id === 'image.ocr'
+    tool ? isTransformTool || tool.id === 'image.remove_bg' : false
   );
 
   function fmtBytes(b: number): string {
@@ -51,18 +57,28 @@
   }
 
   $effect(() => {
+    void tool?.id;
+    files = [];
+    resultText = null;
+    lastOutputPath = null;
+    ocrResult = null;
+    estimate = null;
+  });
+
+  $effect(() => {
     const src = files[0];
     const id = tool?.id;
-    const fmt = id === 'image.ocr' ? 'png' : outputFormat;
-    const q = id === 'image.ocr' ? 90 : quality;
-    const rw = id === 'image.transform' ? (resizeWidth || null) : null;
-    const rh = id === 'image.transform' ? (resizeHeight || null) : null;
-    const ka = id === 'image.transform' ? keepAspect : true;
-    const rot = id === 'image.transform' ? rotateDeg : 0;
-    if (!src || (id !== 'image.transform' && id !== 'image.ocr')) {
+    if (!src || !id || id === 'image.collage' || id === 'image.ocr') {
       estimate = null;
       return;
     }
+    const fmt = id === 'image.remove_bg' ? 'png' : outputFormat;
+    const q = id === 'image.remove_bg' ? 90 : quality;
+    const rw = id === 'image.resize' || id === 'image.transform' ? (resizeWidth || null) : null;
+    const rh = id === 'image.resize' || id === 'image.transform' ? (resizeHeight || null) : null;
+    const ka = id === 'image.resize' || id === 'image.transform' ? keepAspect : true;
+    const rot = id === 'image.resize' || id === 'image.transform' ? rotateDeg : 0;
+
     let cancelled = false;
     api
       .imageEstimate(src, fmt, q, rw, rh, ka, rot)
@@ -88,7 +104,12 @@
     ocrResult = null;
     const useReplace = replaceOriginal && canReplaceInPlace;
     try {
-      if (tool.id === 'image.transform') {
+      if (tool.id === 'image.ocr') {
+        ocrResult = await api.imageOcr(files[0], ocrLang);
+        appStore.notify('success', 'Texte extrait via Tesseract');
+        return;
+      }
+      if (isTransformTool) {
         let out: string | null = null;
         if (!useReplace) {
           out = await save({
@@ -121,7 +142,7 @@
         lastOutputPath = info.outputPath;
         resultText = useReplace
           ? `Image remplacée directement (${info.width}×${info.height} px, ${fmtBytes(info.outputBytes)}) → ${info.outputPath}`
-          : `${info.width}x${info.height} px (${info.outputBytes} octets) → ${info.outputPath}`;
+          : `${info.width}×${info.height} px (${fmtBytes(info.outputBytes)}) → ${info.outputPath}`;
       } else if (tool.id === 'image.collage') {
         const out = await save({
           defaultPath: 'collage.png',
@@ -130,8 +151,8 @@
         if (!out) return;
         const info = await api.imageCollage(files, out, columns, cellWidth, spacingPx, [19, 22, 29]);
         lastOutputPath = info.outputPath;
-        resultText = `Collage ${info.width}x${info.height} px → ${info.outputPath}`;
-      } else if (tool.id === 'image.ocr') {
+        resultText = `Collage ${info.width}×${info.height} px → ${info.outputPath}`;
+      } else if (tool.id === 'image.remove_bg') {
         let out: string | null = null;
         if (!useReplace) {
           out = await save({
@@ -144,7 +165,7 @@
         lastOutputPath = info.outputPath;
         resultText = useReplace
           ? `Image détourée et remplacée (PNG RGBA ${info.width}×${info.height}) → ${info.outputPath}`
-          : `Arrière-plan supprimé (PNG RGBA ${info.width}x${info.height}) → ${info.outputPath}`;
+          : `Arrière-plan supprimé (PNG RGBA ${info.width}×${info.height}) → ${info.outputPath}`;
       }
       if (resultText) {
         appStore.notify('success', 'Traitement image terminé', resultText);
@@ -152,20 +173,6 @@
       }
     } catch (err) {
       appStore.notify('error', 'Erreur image', formatBackendError(err));
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function runOcr() {
-    if (!files.length) return;
-    busy = true;
-    ocrResult = null;
-    try {
-      ocrResult = await api.imageOcr(files[0], ocrLang);
-      appStore.notify('success', 'Texte extrait via Tesseract');
-    } catch (err) {
-      appStore.notify('error', 'OCR indisponible', formatBackendError(err));
     } finally {
       busy = false;
     }
@@ -186,7 +193,7 @@
         </div>
       </div>
       <span class="badge {tool.availability === 'ready' ? 'badge-ready' : 'badge-missing'}">
-        {tool.availability === 'ready' ? 'Natif Rust' : 'Tesseract requis (OCR)'}
+        {tool.availability === 'ready' ? 'Natif Rust' : 'Tesseract requis'}
       </span>
     </div>
 
@@ -197,10 +204,10 @@
         bind:files
         multiple={tool.id === 'image.collage'}
         extensions={['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff']}
-        label="Sélectionner une ou plusieurs images"
+        label={tool.id === 'image.collage' ? 'Glissez plusieurs images pour votre grille' : 'Glissez votre image'}
       />
 
-      {#if tool.id === 'image.transform'}
+      {#if tool.id === 'image.convert' || tool.id === 'image.transform'}
         <div class="opt-grid">
           <label class="field">
             <span>Format de sortie</span>
@@ -213,9 +220,24 @@
             </select>
           </label>
           <label class="field">
-            <span>Qualité JPEG ({quality}%)</span>
+            <span>Qualité compression ({quality}%)</span>
             <input type="range" min="10" max="100" bind:value={quality} />
           </label>
+        </div>
+      {/if}
+
+      {#if tool.id === 'image.resize' || tool.id === 'image.transform'}
+        <div class="opt-grid">
+          {#if tool.id === 'image.resize'}
+            <label class="field">
+              <span>Format sortie</span>
+              <select class="select" bind:value={outputFormat}>
+                <option value="webp">WebP</option>
+                <option value="png">PNG</option>
+                <option value="jpg">JPEG</option>
+              </select>
+            </label>
+          {/if}
           <label class="field">
             <span>Largeur cible (px, vide = auto)</span>
             <input class="input tabular-nums" type="number" min="1" bind:value={resizeWidth} />
@@ -233,6 +255,26 @@
               <option value={270}>270°</option>
             </select>
           </label>
+        </div>
+        <div class="checks-row">
+          <label class="check"><input type="checkbox" bind:checked={keepAspect} /> Conserver le ratio</label>
+          <label class="check"><input type="checkbox" bind:checked={flipH} /> Miroir horizontal</label>
+          <label class="check"><input type="checkbox" bind:checked={flipV} /> Miroir vertical</label>
+        </div>
+      {/if}
+
+      {#if tool.id === 'image.filters' || tool.id === 'image.transform'}
+        <div class="opt-grid">
+          {#if tool.id === 'image.filters'}
+            <label class="field">
+              <span>Format sortie</span>
+              <select class="select" bind:value={outputFormat}>
+                <option value="webp">WebP</option>
+                <option value="png">PNG</option>
+                <option value="jpg">JPEG</option>
+              </select>
+            </label>
+          {/if}
           <label class="field">
             <span>Filtre</span>
             <select class="select" bind:value={filter}>
@@ -243,49 +285,28 @@
               <option value="blur">Flou doux</option>
             </select>
           </label>
-          <label class="field">
-            <span>Luminosité ({brightness})</span>
-            <input type="range" min="-80" max="80" bind:value={brightness} />
-          </label>
-          <label class="field">
-            <span>Contraste ({contrast})</span>
-            <input type="range" min="-80" max="80" bind:value={contrast} />
-          </label>
-          <label class="field">
-            <span>Saturation ({saturation})</span>
-            <input type="range" min="-100" max="100" bind:value={saturation} />
-          </label>
-          <label class="field">
-            <span>Netteté ({sharpen})</span>
-            <input type="range" min="0" max="10" step="0.5" bind:value={sharpen} />
-          </label>
+          <label class="field"><span>Luminosité ({brightness})</span><input type="range" min="-80" max="80" bind:value={brightness} /></label>
+          <label class="field"><span>Contraste ({contrast})</span><input type="range" min="-80" max="80" bind:value={contrast} /></label>
+          <label class="field"><span>Saturation ({saturation})</span><input type="range" min="-100" max="100" bind:value={saturation} /></label>
+          <label class="field"><span>Netteté ({sharpen})</span><input type="range" min="0" max="10" step="0.5" bind:value={sharpen} /></label>
         </div>
-        <div class="checks-row">
-          <label class="check"><input type="checkbox" bind:checked={keepAspect} /> Conserver le ratio</label>
-          <label class="check"><input type="checkbox" bind:checked={flipH} /> Miroir horizontal</label>
-          <label class="check"><input type="checkbox" bind:checked={flipV} /> Miroir vertical</label>
-        </div>
-      {:else if tool.id === 'image.collage'}
+      {/if}
+
+      {#if tool.id === 'image.collage'}
         <div class="opt-grid">
-          <label class="field">
-            <span>Colonnes</span>
-            <input class="input tabular-nums" type="number" min="1" max="10" bind:value={columns} />
-          </label>
-          <label class="field">
-            <span>Largeur cellule (px)</span>
-            <input class="input tabular-nums" type="number" min="100" max="1600" bind:value={cellWidth} />
-          </label>
-          <label class="field">
-            <span>Espacement (px)</span>
-            <input class="input tabular-nums" type="number" min="0" max="100" bind:value={spacingPx} />
-          </label>
+          <label class="field"><span>Colonnes</span><input class="input tabular-nums" type="number" min="1" max="10" bind:value={columns} /></label>
+          <label class="field"><span>Largeur cellule (px)</span><input class="input tabular-nums" type="number" min="100" max="1600" bind:value={cellWidth} /></label>
+          <label class="field"><span>Espacement (px)</span><input class="input tabular-nums" type="number" min="0" max="100" bind:value={spacingPx} /></label>
         </div>
-      {:else if tool.id === 'image.ocr'}
+      {:else if tool.id === 'image.remove_bg'}
         <div class="opt-grid">
           <label class="field">
             <span>Tolérance détourage fond uni ({bgTolerance})</span>
             <input type="range" min="8" max="140" bind:value={bgTolerance} />
           </label>
+        </div>
+      {:else if tool.id === 'image.ocr'}
+        <div class="opt-grid">
           <label class="field">
             <span>Langues Tesseract (ex: fra+eng)</span>
             <input class="input font-mono" type="text" bind:value={ocrLang} />
@@ -304,7 +325,7 @@
           <div class="estimate-metrics">
             <span>
               {estimate.sourceWidth}×{estimate.sourceHeight} px → {estimate.targetWidth}×{estimate.targetHeight} px
-              {#if tool.id === 'image.transform'}· {outputFormat.toUpperCase()}{:else}· PNG RGBA{/if}
+              · {tool.id === 'image.remove_bg' ? 'PNG RGBA' : outputFormat.toUpperCase()}
             </span>
           </div>
         </div>
@@ -336,13 +357,22 @@
       <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
-        {#if tool.id === 'image.ocr'}
-          <button type="button" class="btn btn-secondary" disabled={busy || !files.length} onclick={runOcr}>
-            Lancer OCR (Tesseract)
-          </button>
-        {/if}
+        <button type="button" class="btn btn-secondary" onclick={() => appStore.closeTool()}>
+          Annuler
+        </button>
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>
-          <Play size={15} /> {tool.id === 'image.ocr' ? 'Valider et détourer (PNG)' : 'Valider et exécuter'}
+          <Play size={15} />
+          {#if busy}
+            Traitement...
+          {:else if tool.id === 'image.ocr'}
+            Lancer OCR (Tesseract)
+          {:else if tool.id === 'image.remove_bg'}
+            Détourer le fond (PNG)
+          {:else if tool.id === 'image.convert'}
+            Convertir
+          {:else}
+            Valider et exécuter
+          {/if}
         </button>
       </div>
 
@@ -366,7 +396,7 @@
 
 <style>
   .workbench {
-    max-width: 980px;
+    max-width: 960px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -385,76 +415,25 @@
     gap: 12px;
     flex: 1;
   }
-  .wb-title h1 {
-    font-size: 20px;
-  }
-  .wb-title p {
-    margin: 2px 0 0;
-    font-size: 13px;
-    color: var(--text-secondary);
-  }
+  .wb-title h1 { font-size: 20px; }
+  .wb-title p { margin: 2px 0 0; font-size: 13px; color: var(--text-secondary); }
   .wb-ico {
-    width: 40px;
-    height: 40px;
-    display: grid;
-    place-items: center;
-    border-radius: var(--radius-sm);
-    background: var(--accent-soft);
-    color: var(--accent);
+    width: 40px; height: 40px; display: grid; place-items: center;
+    border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent);
   }
-  .wb-card {
-    padding: 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .opt-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 12px;
-  }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--text-secondary);
-  }
-  .checks-row {
-    display: flex;
-    gap: 18px;
-    flex-wrap: wrap;
-  }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-  }
-  .wb-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 10px;
-  }
+  .wb-card { padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+  .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
+  .checks-row { display: flex; gap: 18px; flex-wrap: wrap; }
+  .check { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+  .wb-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .result-banner {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 14px;
-    border-radius: var(--radius-sm);
-    background: var(--success-soft);
-    color: var(--success);
-    font-size: 13px;
+    display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+    border-radius: var(--radius-sm); background: var(--success-soft); color: var(--success); font-size: 13px;
   }
   .ocr-out {
-    margin: 0;
-    padding: 14px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-input);
-    border: 1px solid var(--border-subtle);
-    font-size: 12.5px;
-    white-space: pre-wrap;
-    max-height: 260px;
-    overflow: auto;
+    margin: 0; padding: 14px; border-radius: var(--radius-sm);
+    background: var(--bg-input); border: 1px solid var(--border-subtle);
+    font-size: 12.5px; white-space: pre-wrap; max-height: 260px; overflow-y: auto;
   }
 </style>

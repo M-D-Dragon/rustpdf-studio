@@ -17,6 +17,8 @@ pub struct BatchOptions {
     pub quality: Option<u8>,
     pub max_width: Option<u32>,
     pub crf: Option<u8>,
+    pub codec: Option<String>,
+    pub hw_mode: Option<String>,
     pub speed_preset: Option<String>,
     pub target_height: Option<u32>,
     pub bitrate_kbps: Option<u32>,
@@ -251,7 +253,10 @@ pub async fn batch_run(
                     operation: "compress".into(),
                     output_format: out_ext.clone(),
                     crf: options.crf,
+                    codec: options.codec.clone(),
+                    hw_mode: options.hw_mode.clone(),
                     speed_preset: options.speed_preset.clone(),
+                    fast_trim: None,
                     start_sec: None,
                     duration_sec: None,
                     target_height: options.target_height,
@@ -295,6 +300,8 @@ pub async fn batch_run(
                     start_sec: None,
                     duration_sec: None,
                     volume_factor: None,
+                    speed_factor: None,
+                    reverse: None,
                 };
                 process_audio(
                     std::slice::from_ref(in_path),

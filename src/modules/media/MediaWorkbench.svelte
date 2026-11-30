@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { open, save } from '@tauri-apps/plugin-dialog';
   import { appStore } from '$lib/stores/app.svelte';
   import {
     api,
     formatBackendError,
+    type GpuMediaCapabilities,
     type MediaInfo,
     type VideoBatchReport,
     type VideoBatchTask,
@@ -20,13 +22,17 @@
     Info,
     FolderOpen,
     CopyCheck,
+    Cpu,
   } from 'lucide-svelte';
 
   interface PerVideoConfig {
     operation: string;
     outputFormat: string;
     crf: number;
+    codec: string;
+    hwMode: string;
     speedPreset: string;
+    fastTrim: boolean;
     compressHeight: number | null;
     targetHeight: number;
     fps: number;
@@ -42,6 +48,7 @@
   let lastOutputPath = $state<string | null>(null);
   let mediaInfo = $state<MediaInfo | null>(null);
   let mediaInfoMap = $state<Record<string, MediaInfo>>({});
+  let gpuCaps = $state<GpuMediaCapabilities | null>(null);
   let replaceOriginal = $state(false);
 
   // Audio opts
@@ -51,12 +58,17 @@
   let startSec = $state(0);
   let durationSec = $state(0);
   let volumeFactor = $state(1.0);
+  let speedFactor = $state(1.0);
+  let reverseAudio = $state(false);
 
-  // Video global/shared opts ("remplir tout en même temps")
+  // Video opts
   let videoOp = $state('compress');
   let videoFormat = $state('mp4');
   let crf = $state(26);
+  let codec = $state('h264');
+  let hwMode = $state('auto');
   let speedPreset = $state('auto');
+  let fastTrim = $state(true);
   let compressHeight = $state<number | null>(null);
   let targetHeight = $state(720);
   let fps = $state(12);
@@ -68,6 +80,69 @@
   let perVideoConfig = $state<Record<string, PerVideoConfig>>({});
   let batchReport = $state<VideoBatchReport | null>(null);
 
+  let isAudioTool = $derived(
+    tool ? tool.id.startsWith('audio.') || tool.id === 'media.audio' : false
+  );
+  let isLegacyMedia = $derived(
+    tool?.id === 'media.audio' || tool?.id === 'media.video'
+  );
+
+  let effectiveVideoOp = $derived.by(() => {
+    switch (tool?.id) {
+      case 'video.compress':
+        return 'compress';
+      case 'video.convert':
+        return 'convert';
+      case 'video.trim':
+        return 'trim';
+      case 'video.resize':
+        return 'resize';
+      case 'video.gif':
+        return 'gif';
+      case 'video.frames':
+        return 'frames';
+      case 'video.extract_audio':
+        return 'extract_audio';
+      default:
+        return videoOp;
+    }
+  });
+
+  let effectiveAudioOp = $derived.by(() => {
+    switch (tool?.id) {
+      case 'audio.convert':
+        return 'convert';
+      case 'audio.trim':
+        return 'trim';
+      case 'audio.effects':
+        return 'effects';
+      case 'audio.merge':
+        return 'merge';
+      default:
+        return audioOp;
+    }
+  });
+
+  onMount(async () => {
+    try {
+      gpuCaps = await api.mediaGpuInfo();
+    } catch {
+      gpuCaps = null;
+    }
+  });
+
+  // Reset per-tool transient outputs cleanly when switching separated cards
+  $effect(() => {
+    void tool?.id;
+    files = [];
+    resultText = null;
+    lastOutputPath = null;
+    mediaInfo = null;
+    mediaInfoMap = {};
+    perVideoConfig = {};
+    batchReport = null;
+  });
+
   function fmtBytes(b: number): string {
     if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} Ko`;
     if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} Mo`;
@@ -76,10 +151,13 @@
 
   function snapshotGlobalVideoConfig(): PerVideoConfig {
     return {
-      operation: videoOp,
+      operation: effectiveVideoOp,
       outputFormat: videoFormat,
       crf,
+      codec,
+      hwMode,
       speedPreset,
+      fastTrim,
       compressHeight,
       targetHeight,
       fps,
@@ -99,12 +177,14 @@
   }
 
   $effect(() => {
-    // Track global parameters so enabling autoSyncAll keeps every queued video filled identically in real time.
     const tpl: PerVideoConfig = {
-      operation: videoOp,
+      operation: effectiveVideoOp,
       outputFormat: videoFormat,
       crf,
+      codec,
+      hwMode,
       speedPreset,
+      fastTrim,
       compressHeight,
       targetHeight,
       fps,
@@ -112,9 +192,8 @@
       durationSec,
       replaceOriginal,
     };
-    const isVideo = tool?.id === 'media.video';
     const currentFiles = [...files];
-    if (!isVideo || !autoSyncAll || currentFiles.length === 0) return;
+    if (isAudioTool || !autoSyncAll || currentFiles.length === 0) return;
     const next: Record<string, PerVideoConfig> = {};
     for (const f of currentFiles) {
       next[f] = { ...tpl };
@@ -123,8 +202,39 @@
   });
 
   let canReplaceInPlace = $derived(
-    tool?.id === 'media.audio' ? audioOp !== 'merge' : videoOp !== 'frames'
+    isAudioTool ? effectiveAudioOp !== 'merge' : effectiveVideoOp !== 'frames'
   );
+
+  let primaryCtaLabel = $derived.by(() => {
+    if (busy) return 'Traitement FFmpeg en cours...';
+    if (!isAudioTool && files.length > 1) {
+      return `Lancer (${files.length} vidéos · ×${parallelism})`;
+    }
+    switch (tool?.id) {
+      case 'audio.convert':
+      case 'video.convert':
+        return 'Convertir';
+      case 'audio.trim':
+      case 'video.trim':
+        return 'Découper';
+      case 'audio.effects':
+        return 'Appliquer effets';
+      case 'audio.merge':
+        return 'Fusionner';
+      case 'video.compress':
+        return 'Compresser';
+      case 'video.resize':
+        return 'Redimensionner';
+      case 'video.gif':
+        return 'Créer GIF';
+      case 'video.frames':
+        return 'Extraire Frames';
+      case 'video.extract_audio':
+        return 'Extraire Audio';
+      default:
+        return 'Valider et exécuter';
+    }
+  });
 
   function estimateForSingleVideo(info: MediaInfo, cfg: PerVideoConfig) {
     const totalDur = info.durationSec || 0;
@@ -165,17 +275,17 @@
       };
     }
     if (cfg.operation === 'compress') {
-      const factor = Math.pow(0.84, cfg.crf - 18);
+      const factor = Math.pow(0.84, cfg.crf - 18) * (cfg.codec === 'hevc' ? 0.72 : 1.0);
       const scaleArea =
         cfg.compressHeight && srcH > 0
           ? Math.min(1, (cfg.compressHeight * cfg.compressHeight) / (srcH * srcH))
           : 1;
-      const est = Math.max(baseBytes * 0.06, baseBytes * factor * scaleArea);
+      const est = Math.max(baseBytes * 0.05, baseBytes * factor * scaleArea);
       const resLabel = cfg.compressHeight
         ? `${Math.round((srcW * cfg.compressHeight) / Math.max(1, srcH))}×${cfg.compressHeight} px`
         : `${srcW}×${srcH} px`;
       return {
-        summary: `H.264/VP9 CRF ${cfg.crf} · ${resLabel} · ${effDur.toFixed(1)}s`,
+        summary: `${cfg.codec.toUpperCase()} CRF ${cfg.crf} · ${resLabel} · ${effDur.toFixed(1)}s`,
         minBytes: est * 0.6,
         maxBytes: Math.min(baseBytes, est * 1.45),
       };
@@ -185,9 +295,16 @@
       const scaleArea = (cfg.targetHeight * cfg.targetHeight) / Math.max(1, srcH * srcH);
       const est = baseBytes * Math.min(1, Math.max(0.18, scaleArea));
       return {
-        summary: `Résolution ${estW}×${cfg.targetHeight} px · ${effDur.toFixed(1)}s`,
+        summary: `Résolution ${estW}×${cfg.targetHeight} px (${cfg.codec.toUpperCase()}) · ${effDur.toFixed(1)}s`,
         minBytes: est * 0.65,
         maxBytes: est * 1.35,
+      };
+    }
+    if (cfg.operation === 'trim') {
+      return {
+        summary: `${cfg.fastTrim ? 'Coupe instantanée sans perte' : 'Découpe ré-encodée'} · ${effDur.toFixed(1)}s`,
+        minBytes: baseBytes * 0.9,
+        maxBytes: baseBytes * 1.08,
       };
     }
     return {
@@ -200,13 +317,14 @@
   let estimate = $derived.by(() => {
     if (!tool || files.length === 0) return null;
 
-    if (tool.id === 'media.audio') {
+    if (isAudioTool) {
       if (!mediaInfo) return null;
       const totalDur = mediaInfo.durationSec || 0;
-      const effDur =
+      const rawEff =
         durationSec > 0
           ? Math.min(durationSec, Math.max(0, totalDur - startSec))
           : Math.max(0, totalDur - startSec);
+      const effDur = effectiveAudioOp === 'effects' && speedFactor > 0 ? rawEff / speedFactor : rawEff;
       const est =
         audioFormat === 'wav' ? effDur * 44100 * 2 * 2 : (effDur * bitrate * 1000) / 8;
       return {
@@ -228,7 +346,6 @@
       };
     }
 
-    // Aggregate estimation across all queued videos
     let totalIn = 0;
     let minSum = 0;
     let maxSum = 0;
@@ -248,7 +365,7 @@
     if (probedCount === 0) return null;
     return {
       inputBytes: totalIn,
-      summary: `${probedCount} vidéo(s) · durée totale ${totalDur.toFixed(0)}s · exécution par ${parallelism} en parallèle`,
+      summary: `${probedCount} vidéo(s) · durée totale ${totalDur.toFixed(0)}s · ×${parallelism} en parallèle`,
       minBytes: minSum,
       maxBytes: maxSum,
     };
@@ -265,7 +382,6 @@
       return;
     }
 
-    // Preserve existing per-file configs or initialize new entries from current global values
     const tpl = snapshotGlobalVideoConfig();
     const nextCfg: Record<string, PerVideoConfig> = {};
     for (const p of next) {
@@ -300,7 +416,7 @@
     batchReport = null;
     const useReplace = replaceOriginal && canReplaceInPlace;
     try {
-      if (tool.id === 'media.audio') {
+      if (isAudioTool) {
         const ext = audioFormat;
         let out: string | null = null;
         if (!useReplace) {
@@ -314,21 +430,23 @@
           files,
           out,
           {
-            operation: audioOp,
+            operation: effectiveAudioOp,
             outputFormat: audioFormat,
             bitrateKbps: bitrate,
             startSec: startSec > 0 ? startSec : null,
             durationSec: durationSec > 0 ? durationSec : null,
-            volumeFactor: audioOp === 'volume' ? volumeFactor : null,
+            volumeFactor: effectiveAudioOp === 'effects' || effectiveAudioOp === 'volume' ? volumeFactor : null,
+            speedFactor: effectiveAudioOp === 'effects' ? speedFactor : null,
+            reverse: effectiveAudioOp === 'effects' ? reverseAudio : null,
           },
-          useReplace
+          useReplace,
+          tool.id
         );
         lastOutputPath = res;
         resultText = useReplace
           ? `Fichier remplacé directement → ${res}`
           : `Piste exportée → ${res}`;
       } else if (files.length > 1) {
-        // Multi-video parallel pipeline covering all Video Studio operations
         const tasks: VideoBatchTask[] = files.map((f) => {
           const cfg = autoSyncAll
             ? snapshotGlobalVideoConfig()
@@ -348,7 +466,10 @@
               operation: cfg.operation,
               outputFormat: ext,
               crf: cfg.crf,
+              codec: cfg.codec,
+              hwMode: cfg.hwMode,
               speedPreset: cfg.speedPreset,
+              fastTrim: cfg.fastTrim,
               startSec: cfg.startSec > 0 ? cfg.startSec : null,
               durationSec: cfg.durationSec > 0 ? cfg.durationSec : null,
               targetHeight:
@@ -370,16 +491,16 @@
           outDir = picked;
         }
 
-        const rep = await api.videoProcessBatch(tasks, outDir, parallelism);
+        const rep = await api.videoProcessBatch(tasks, outDir, parallelism, tool.id);
         batchReport = rep;
         lastOutputPath = rep.items.find((i) => i.outputPaths.length > 0)?.outputPaths[0] ?? outDir;
         const pctSaved =
           rep.totalInputBytes > 0 && rep.totalOutputBytes < rep.totalInputBytes
             ? ` (-${Math.round(((rep.totalInputBytes - rep.totalOutputBytes) / rep.totalInputBytes) * 100)}%)`
             : '';
-        resultText = `${rep.succeeded}/${rep.totalVideos} vidéo(s) terminée(s) en parallèle · ${fmtBytes(rep.totalInputBytes)} → ${fmtBytes(rep.totalOutputBytes)}${pctSaved}`;
+        resultText = `${rep.succeeded}/${rep.totalVideos} vidéo(s) terminée(s) · ${fmtBytes(rep.totalInputBytes)} → ${fmtBytes(rep.totalOutputBytes)}${pctSaved}`;
       } else {
-        if (videoOp === 'frames') {
+        if (effectiveVideoOp === 'frames') {
           const dir = await open({ directory: true, multiple: false });
           if (typeof dir !== 'string') return;
           const list = await api.videoProcess(
@@ -390,12 +511,18 @@
               outputFormat: 'png',
               fps,
             },
-            false
+            false,
+            tool.id
           );
           lastOutputPath = list[0] ?? dir;
           resultText = `${list.length} frame(s) PNG extraite(s) dans ${dir}`;
         } else {
-          const ext = videoOp === 'gif' ? 'gif' : videoOp === 'extract_audio' ? 'mp3' : videoFormat;
+          const ext =
+            effectiveVideoOp === 'gif'
+              ? 'gif'
+              : effectiveVideoOp === 'extract_audio'
+                ? 'mp3'
+                : videoFormat;
           let out: string | null = null;
           if (!useReplace) {
             out = await save({
@@ -408,21 +535,25 @@
             files[0],
             out,
             {
-              operation: videoOp,
+              operation: effectiveVideoOp,
               outputFormat: ext,
               crf,
+              codec,
+              hwMode,
               speedPreset,
+              fastTrim,
               startSec: startSec > 0 ? startSec : null,
               durationSec: durationSec > 0 ? durationSec : null,
               targetHeight:
-                videoOp === 'compress'
+                effectiveVideoOp === 'compress'
                   ? compressHeight
-                  : videoOp === 'resize' || videoOp === 'gif'
+                  : effectiveVideoOp === 'resize' || effectiveVideoOp === 'gif'
                     ? targetHeight
                     : null,
               fps,
             },
-            useReplace
+            useReplace,
+            tool.id
           );
           lastOutputPath = list[0];
           const prevSize = (mediaInfoMap[files[0]] ?? mediaInfo)?.fileSize ?? 0;
@@ -452,7 +583,7 @@
         }
       }
       if (resultText) {
-        appStore.notify('success', 'Traitement média terminé', resultText);
+        appStore.notify('success', 'Traitement terminé', resultText);
         await appStore.refreshDashboard();
       }
     } catch (err) {
@@ -476,9 +607,15 @@
           <p>{tool.description}</p>
         </div>
       </div>
-      <span class="badge {tool.availability === 'ready' ? 'badge-ready' : 'badge-missing'}">
-        {tool.availability === 'ready' ? 'FFmpeg prêt · Multi-vidéos & Illimité' : 'FFmpeg requis'}
-      </span>
+      {#if !isAudioTool && gpuCaps && gpuCaps.detectedGpus.length > 0}
+        <span class="badge badge-ready" title="Encodage accéléré par carte graphique">
+          <Cpu size={12} /> GPU : {gpuCaps.detectedGpus[0]}
+        </span>
+      {:else}
+        <span class="badge {tool.availability === 'ready' ? 'badge-ready' : 'badge-missing'}">
+          {tool.availability === 'ready' ? 'FFmpeg prêt · Illimité' : 'FFmpeg requis'}
+        </span>
+      {/if}
     </div>
 
     <ToolGuideBanner toolId={tool.id} />
@@ -486,13 +623,15 @@
     <div class="panel wb-card">
       <FilePickerList
         bind:files
-        multiple={tool.id === 'media.video' || (tool.id === 'media.audio' && audioOp === 'merge')}
-        extensions={tool.id === 'media.audio'
-          ? ['mp3', 'wav', 'flac', 'aac', 'ogg', 'opus', 'm4a', 'mp4', 'mkv', 'mov']
+        multiple={!isAudioTool || effectiveAudioOp === 'merge'}
+        extensions={isAudioTool
+          ? ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'mp4', 'mkv']
           : ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v']}
-        label={tool.id === 'media.audio'
-          ? 'Sélectionner audio ou vidéo source (sans limite de taille)'
-          : 'Glissez ou sélectionnez UNE ou PLUSIEURS vidéos (sans limite de taille)'}
+        label={isAudioTool
+          ? effectiveAudioOp === 'merge'
+            ? 'Glissez vos fichiers audio à fusionner'
+            : 'Glissez votre fichier audio'
+          : 'Glissez UNE ou PLUSIEURS vidéos (sans limite de taille)'}
         onchanged={onFilesChanged}
       />
 
@@ -511,43 +650,68 @@
         </div>
       {/if}
 
-      {#if tool.id === 'media.audio'}
+      {#if isAudioTool}
         <div class="opt-grid">
-          <label class="field">
-            <span>Opération</span>
-            <select class="select" bind:value={audioOp}>
-              <option value="convert">Convertir le format</option>
-              <option value="trim">Découper (plage temporelle)</option>
-              <option value="merge">Fusionner plusieurs pistes</option>
-              <option value="extract">Extraire l’audio d’une vidéo</option>
-              <option value="volume">Régler le volume</option>
-              <option value="normalize">Normaliser (EBU R128 loudnorm)</option>
-            </select>
-          </label>
+          {#if isLegacyMedia}
+            <label class="field">
+              <span>Opération</span>
+              <select class="select" bind:value={audioOp}>
+                <option value="convert">Convertir le format</option>
+                <option value="trim">Découper (plage temporelle)</option>
+                <option value="effects">Effets (Volume, vitesse, inverser)</option>
+                <option value="merge">Fusionner plusieurs pistes</option>
+              </select>
+            </label>
+          {/if}
+
           <label class="field">
             <span>Format de sortie</span>
             <select class="select" bind:value={audioFormat}>
               <option value="mp3">MP3</option>
               <option value="wav">WAV</option>
+              <option value="ogg">OGG Vorbis</option>
               <option value="flac">FLAC</option>
               <option value="aac">AAC (m4a)</option>
-              <option value="ogg">OGG Vorbis</option>
               <option value="opus">Opus</option>
             </select>
           </label>
-          <label class="field">
-            <span>Bitrate (kbps)</span>
-            <input class="input tabular-nums" type="number" min="32" max="512" bind:value={bitrate} />
-          </label>
-          {#if audioOp === 'volume'}
+
+          {#if effectiveAudioOp === 'convert' || effectiveAudioOp === 'merge'}
             <label class="field">
-              <span>Facteur de volume ({volumeFactor}x)</span>
-              <input type="range" min="0.2" max="3.0" step="0.1" bind:value={volumeFactor} />
+              <span>Qualité / Bitrate (kbps)</span>
+              <select class="select" bind:value={bitrate}>
+                <option value={128}>128 kbps (Compact)</option>
+                <option value={192}>192 kbps (Standard)</option>
+                <option value={256}>256 kbps (Élevé)</option>
+                <option value={320}>320 kbps (Maximum MP3)</option>
+              </select>
             </label>
           {/if}
-          {#if audioOp === 'trim'}
-            <label class="field"><span>Début (secondes)</span><input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={startSec} /></label>
-            <label class="field"><span>Durée (secondes, 0 = fin)</span><input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={durationSec} /></label>
+
+          {#if effectiveAudioOp === 'trim'}
+            <label class="field">
+              <span>Début (secondes)</span>
+              <input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={startSec} />
+            </label>
+            <label class="field">
+              <span>Durée (secondes, 0 = fin)</span>
+              <input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={durationSec} />
+            </label>
+          {/if}
+
+          {#if effectiveAudioOp === 'effects'}
+            <label class="field">
+              <span>Volume ({volumeFactor.toFixed(1)}×)</span>
+              <input type="range" min="0.2" max="3.0" step="0.1" bind:value={volumeFactor} />
+            </label>
+            <label class="field">
+              <span>Vitesse de lecture ({speedFactor.toFixed(2)}×)</span>
+              <input type="range" min="0.5" max="2.0" step="0.05" bind:value={speedFactor} />
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={reverseAudio} />
+              <span>Inverser le sens de l’audio (areverse)</span>
+            </label>
           {/if}
         </div>
       {:else}
@@ -562,7 +726,7 @@
                 </label>
                 {#if !autoSyncAll}
                   <button type="button" class="btn btn-secondary btn-xs" onclick={applyGlobalToAllVideos}>
-                    <CopyCheck size={13} /> Appliquer ces réglages à toutes
+                    <CopyCheck size={13} /> Appliquer à toutes
                   </button>
                 {/if}
                 <button type="button" class="btn btn-secondary btn-xs" onclick={() => (showPerVideo = !showPerVideo)}>
@@ -574,30 +738,56 @@
         {/if}
 
         <div class="opt-grid">
-          <label class="field">
-            <span>Opération vidéo</span>
-            <select class="select" bind:value={videoOp}>
-              <option value="compress">Compresser (Rapide GPU / H.264)</option>
-              <option value="convert">Convertir le conteneur</option>
-              <option value="trim">Découper (plage temporelle)</option>
-              <option value="gif">Créer un GIF (palette 2 passes)</option>
-              <option value="frames">Extraire des frames (PNG)</option>
-              <option value="extract_audio">Extraire la piste audio (MP3)</option>
-              <option value="resize">Réduire la résolution</option>
-            </select>
-          </label>
-          {#if videoOp === 'convert' || videoOp === 'compress' || videoOp === 'resize' || videoOp === 'trim'}
+          {#if isLegacyMedia}
             <label class="field">
-              <span>Format sortie</span>
-              <select class="select" bind:value={videoFormat}>
-                <option value="mp4">MP4</option>
-                <option value="webm">WebM</option>
-                <option value="mkv">MKV</option>
-                <option value="mov">MOV</option>
+              <span>Opération vidéo</span>
+              <select class="select" bind:value={videoOp}>
+                <option value="compress">Compresser (GPU / H.264)</option>
+                <option value="convert">Convertir le conteneur</option>
+                <option value="trim">Découper (plage temporelle)</option>
+                <option value="resize">Redimensionner (720p / 1080p)</option>
+                <option value="gif">Créer un GIF</option>
+                <option value="frames">Extraire Frames (PNG)</option>
+                <option value="extract_audio">Extraire Audio (MP3)</option>
               </select>
             </label>
           {/if}
-          {#if videoOp === 'compress'}
+
+          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'convert' || effectiveVideoOp === 'resize' || (effectiveVideoOp === 'trim' && !fastTrim)}
+            <label class="field">
+              <span>Format de sortie</span>
+              <select class="select" bind:value={videoFormat}>
+                <option value="mp4">MP4 (universel)</option>
+                <option value="mkv">MKV</option>
+                <option value="mov">MOV</option>
+                <option value="webm">WebM (VP9)</option>
+              </select>
+            </label>
+          {/if}
+
+          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'resize'}
+            <label class="field">
+              <span>Codec vidéo</span>
+              <select class="select" bind:value={codec}>
+                <option value="h264">H.264 (Compatibilité maximale)</option>
+                <option value="hevc">H.265 / HEVC (~35% plus compact)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Accélération matérielle (Carte graphique)</span>
+              <select class="select" bind:value={hwMode}>
+                <option value="auto">
+                  Auto GPU ({gpuCaps?.h264Encoder ?? 'CPU rapide'})
+                </option>
+                <option value="nvenc">NVIDIA NVENC (RTX/GTX)</option>
+                <option value="amf">AMD Radeon AMF</option>
+                <option value="qsv">Intel QuickSync</option>
+                <option value="cpu">CPU multi-cœurs uniquement</option>
+              </select>
+            </label>
+          {/if}
+
+          {#if effectiveVideoOp === 'compress'}
             <label class="field">
               <span>Résolution cible</span>
               <select class="select" bind:value={compressHeight}>
@@ -609,46 +799,49 @@
               </select>
             </label>
             <label class="field">
-              <span>Vitesse d’encodage</span>
-              <select class="select" bind:value={speedPreset}>
-                <option value="auto">Auto (GPU matériel si dispo / veryfast)</option>
-                <option value="ultrafast">Ultra-rapide (CPU ultrafast)</option>
-                <option value="balanced">Qualité équilibrée (CPU fast)</option>
-              </select>
-            </label>
-            <label class="field">
               <span>Qualité CRF ({crf} — 26 recommandé)</span>
               <input type="range" min="16" max="38" bind:value={crf} />
             </label>
           {/if}
-          {#if videoOp === 'resize' || videoOp === 'gif'}
+
+          {#if effectiveVideoOp === 'resize' || effectiveVideoOp === 'gif'}
             <label class="field">
-              <span>Hauteur cible (px)</span>
+              <span>Hauteur cible</span>
               <select class="select" bind:value={targetHeight}>
                 <option value={1080}>1080p</option>
-                <option value={720}>720p</option>
+                <option value={720}>720p (HD)</option>
                 <option value={480}>480p</option>
                 <option value={360}>360p</option>
               </select>
             </label>
           {/if}
-          {#if videoOp === 'frames' || videoOp === 'gif'}
+
+          {#if effectiveVideoOp === 'frames' || effectiveVideoOp === 'gif'}
             <label class="field">
               <span>Images / seconde (FPS)</span>
               <input class="input tabular-nums" type="number" min="1" max="30" bind:value={fps} />
             </label>
           {/if}
-          {#if videoOp === 'trim' || videoOp === 'gif'}
-            <label class="field"><span>Début (s)</span><input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={startSec} /></label>
-            <label class="field"><span>Durée (s, 0 = fin)</span><input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={durationSec} /></label>
+
+          {#if effectiveVideoOp === 'trim' || effectiveVideoOp === 'gif'}
+            <label class="field"><span>Début (secondes)</span><input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={startSec} /></label>
+            <label class="field"><span>Durée (secondes, 0 = fin)</span><input class="input tabular-nums" type="number" min="0" step="0.5" bind:value={durationSec} /></label>
           {/if}
+
+          {#if effectiveVideoOp === 'trim'}
+            <label class="check">
+              <input type="checkbox" bind:checked={fastTrim} />
+              <span>Coupe instantanée sans ré-encodage (-c copy)</span>
+            </label>
+          {/if}
+
           {#if files.length > 1}
             <label class="field">
-              <span>Vidéos traitées en même temps</span>
+              <span>Vidéos en même temps</span>
               <select class="select" bind:value={parallelism}>
-                <option value={1}>1 à la fois (Séquentiel)</option>
+                <option value={1}>1 à la fois</option>
                 <option value={2}>2 en parallèle (Recommandé)</option>
-                <option value={3}>3 en parallèle (Rapide)</option>
+                <option value={3}>3 en parallèle</option>
                 <option value={4}>4 en parallèle (Max GPU/CPU)</option>
               </select>
             </label>
@@ -671,25 +864,6 @@
                     {/if}
                   </div>
                   <div class="pv-edits">
-                    <select
-                      class="select pv-sel"
-                      value={cfg.operation}
-                      onchange={(e) => {
-                        autoSyncAll = false;
-                        perVideoConfig = {
-                          ...perVideoConfig,
-                          [f]: { ...cfg, operation: (e.target as HTMLSelectElement).value },
-                        };
-                      }}
-                    >
-                      <option value="compress">Compresser</option>
-                      <option value="convert">Convertir</option>
-                      <option value="trim">Découper</option>
-                      <option value="gif">GIF</option>
-                      <option value="frames">Frames</option>
-                      <option value="extract_audio">Audio MP3</option>
-                      <option value="resize">Redimensionner</option>
-                    </select>
                     <input
                       class="input pv-num tabular-nums"
                       type="number"
@@ -778,15 +952,11 @@
       <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
+        <button type="button" class="btn btn-secondary" onclick={() => appStore.closeTool()}>
+          Annuler
+        </button>
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={run}>
-          <Play size={15} />
-          {#if busy}
-            Traitement FFmpeg en cours...
-          {:else if tool.id === 'media.video' && files.length > 1}
-            Valider et lancer ({files.length} vidéos · ×{parallelism})
-          {:else}
-            Valider et exécuter
-          {/if}
+          <Play size={15} /> {primaryCtaLabel}
         </button>
       </div>
 
@@ -822,7 +992,7 @@
 
 <style>
   .workbench {
-    max-width: 980px;
+    max-width: 960px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -888,7 +1058,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 260px;
+    max-height: 240px;
     overflow-y: auto;
     padding: 8px;
     border-radius: var(--radius-sm);
@@ -922,12 +1092,6 @@
     gap: 8px;
     flex-wrap: wrap;
   }
-  .pv-sel {
-    width: auto;
-    min-height: 30px;
-    padding: 3px 8px;
-    font-size: 12px;
-  }
   .pv-num {
     width: 78px;
     min-height: 30px;
@@ -936,7 +1100,8 @@
   }
   .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
-  .wb-actions { display: flex; justify-content: flex-end; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-primary); }
+  .wb-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .result-banner {
     display: flex; align-items: center; gap: 10px; padding: 12px 14px;
     border-radius: var(--radius-sm); background: var(--success-soft); color: var(--success); font-size: 13px;

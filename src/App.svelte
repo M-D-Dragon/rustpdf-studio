@@ -32,10 +32,12 @@
     <ToolsCatalog />
   {:else if appStore.activeSection === 'pdf'}
     <ToolsCatalog categoryFilter="pdf" />
+  {:else if appStore.activeSection === 'video'}
+    <ToolsCatalog categoryFilter="video" />
+  {:else if appStore.activeSection === 'audio'}
+    <ToolsCatalog categoryFilter="audio" />
   {:else if appStore.activeSection === 'image'}
     <ToolsCatalog categoryFilter="image" />
-  {:else if appStore.activeSection === 'media'}
-    <ToolsCatalog categoryFilter="media" />
   {:else if appStore.activeSection === 'office'}
     <ToolsCatalog categoryFilter="office" />
   {:else if appStore.activeSection === 'latex'}

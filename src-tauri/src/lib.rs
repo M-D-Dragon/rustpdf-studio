@@ -81,6 +81,7 @@ pub fn run() {
             commands::projects::project_add_asset,
             commands::projects::project_remove_asset,
             commands::projects::project_export_asset,
+            commands::media::media_gpu_info,
             commands::media::media_probe,
             commands::media::audio_process,
             commands::media::video_process,

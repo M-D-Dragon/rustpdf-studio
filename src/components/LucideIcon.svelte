@@ -8,6 +8,7 @@
     FilePlus2,
     FileSpreadsheet,
     FileText,
+    Film,
     FolderKanban,
     ImageDown,
     Layers,
@@ -15,8 +16,10 @@
     Lock,
     Minimize2,
     PenTool,
+    Scaling,
     ScanText,
     Scissors,
+    ShieldCheck,
     SlidersHorizontal,
     Stamp,
     Wrench,
@@ -44,6 +47,9 @@
     Lock,
     Eraser,
     PenTool,
+    Scaling,
+    Film,
+    ShieldCheck,
   };
 
   let IconComponent = $derived(iconMap[name] ?? Wrench);

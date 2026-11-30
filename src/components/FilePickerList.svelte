@@ -2,12 +2,12 @@
   import { onMount } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
-  import { FolderOpen, ArrowUp, ArrowDown, Trash2, FileUp } from 'lucide-svelte';
+  import { ArrowUp, ArrowDown, Trash2, FileUp } from 'lucide-svelte';
 
   let {
     files = $bindable<string[]>([]),
     multiple = true,
-    label = 'Sélectionner des fichiers',
+    label = 'Glissez vos fichiers ici',
     extensions = ['pdf'],
     onchanged,
   }: {
@@ -84,12 +84,16 @@
 
 <div class="picker-wrap">
   <button type="button" class="drop-btn" class:dragging onclick={pick}>
-    <FileUp size={20} />
-    <div>
-      <strong>{label}</strong>
-      <span class="hint">Glissez-déposez ou parcourez · Extensions : {extensions.join(', ')}</span>
+    <span class="drop-ico">
+      <FileUp size={24} />
+    </span>
+    <strong class="drop-title">{label}</strong>
+    <span class="hint">ou cliquez pour parcourir votre ordinateur</span>
+    <div class="ext-pills">
+      {#each extensions.slice(0, 8) as ext}
+        <span class="ext-pill">{ext.toUpperCase()}</span>
+      {/each}
     </div>
-    <span class="btn btn-secondary btn-sm"><FolderOpen size={14} /> Parcourir</span>
   </button>
 
   {#if files.length > 0}
@@ -127,13 +131,15 @@
 
   .drop-btn {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 14px;
-    padding: 16px 18px;
-    border-radius: var(--radius-md);
-    border: 1px dashed var(--border-strong);
+    justify-content: center;
+    gap: 8px;
+    padding: 26px 18px;
+    border-radius: var(--radius-lg);
+    border: 1.5px dashed var(--border-strong);
     background: var(--bg-input);
-    text-align: left;
+    text-align: center;
     color: var(--text-primary);
     transition: border-color var(--transition-fast), background var(--transition-fast);
   }
@@ -144,11 +150,20 @@
     background: var(--bg-elevated);
   }
 
-  .drop-btn > div {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  .drop-ico {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border-radius: 12px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    margin-bottom: 2px;
+  }
+
+  .drop-title {
+    font-size: 14.5px;
+    font-weight: 600;
   }
 
   .hint {
@@ -156,10 +171,22 @@
     color: var(--text-muted);
   }
 
-  .btn-sm {
-    min-height: 30px;
-    padding: 0 10px;
-    font-size: 12px;
+  .ext-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 4px;
+  }
+
+  .ext-pill {
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
   }
 
   .file-list {

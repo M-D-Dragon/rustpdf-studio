@@ -1,7 +1,23 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-export type ModuleCategory = 'pdf' | 'image' | 'media' | 'office' | 'latex' | 'batch' | 'projects';
+export type ModuleCategory =
+  | 'pdf'
+  | 'video'
+  | 'audio'
+  | 'image'
+  | 'office'
+  | 'latex'
+  | 'batch'
+  | 'projects';
+
+export interface GpuMediaCapabilities {
+  detectedGpus: string[];
+  h264Encoder: string | null;
+  hevcEncoder: string | null;
+  availableEncoders: string[];
+  hwaccelDecode: string | null;
+}
 export type AvailabilityState = 'ready' | 'missing_dependency' | 'planned';
 export type JobStatus = 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
 
@@ -302,13 +318,18 @@ export interface AudioOptions {
   startSec?: number | null;
   durationSec?: number | null;
   volumeFactor?: number | null;
+  speedFactor?: number | null;
+  reverse?: boolean | null;
 }
 
 export interface VideoOptions {
   operation: string;
   outputFormat: string;
   crf?: number | null;
+  codec?: string | null;
+  hwMode?: string | null;
   speedPreset?: string | null;
+  fastTrim?: boolean | null;
   startSec?: number | null;
   durationSec?: number | null;
   targetHeight?: number | null;
@@ -344,6 +365,8 @@ export interface BatchOptions {
   quality?: number | null;
   maxWidth?: number | null;
   crf?: number | null;
+  codec?: string | null;
+  hwMode?: string | null;
   speedPreset?: string | null;
   targetHeight?: number | null;
   bitrateKbps?: number | null;
@@ -633,24 +656,28 @@ export const api = {
     invoke<string>('project_export_asset', { projectId, filename, outputPath }),
 
   // Phase 5: Audio & Video
+  mediaGpuInfo: () => invoke<GpuMediaCapabilities>('media_gpu_info'),
   mediaProbe: (input: string) => invoke<MediaInfo>('media_probe', { input }),
   audioProcess: (
     inputs: string[],
     outputPath: string | null,
     options: AudioOptions,
-    replaceOriginal = false
-  ) => invoke<string>('audio_process', { inputs, outputPath, replaceOriginal, options }),
+    replaceOriginal = false,
+    toolId?: string
+  ) => invoke<string>('audio_process', { inputs, outputPath, replaceOriginal, toolId, options }),
   videoProcess: (
     input: string,
     outputPath: string | null,
     options: VideoOptions,
-    replaceOriginal = false
-  ) => invoke<string[]>('video_process', { input, outputPath, replaceOriginal, options }),
+    replaceOriginal = false,
+    toolId?: string
+  ) => invoke<string[]>('video_process', { input, outputPath, replaceOriginal, toolId, options }),
   videoProcessBatch: (
     tasks: VideoBatchTask[],
     outputDir: string | null,
-    parallelism = 2
-  ) => invoke<VideoBatchReport>('video_process_batch', { tasks, outputDir, parallelism }),
+    parallelism = 2,
+    toolId?: string
+  ) => invoke<VideoBatchReport>('video_process_batch', { tasks, outputDir, parallelism, toolId }),
 
   // Phase 6: Office
   officeGetStatus: () => invoke<OfficeEnginesStatus>('office_get_status'),

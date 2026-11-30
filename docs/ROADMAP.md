@@ -52,6 +52,12 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.7.0 — Cartes Séparées, Interfaces Ciblées & Accélération GPU NVENC/AMF/QSV *(Accompli)*
+- **Catalogue entièrement séparé par action** : chaque outil Vidéo (7 cartes), Audio (4 cartes incluant *Effets Audio* volume/vitesse `atempo`/inversion `areverse`), Image (6 cartes), Office (4 cartes) et PDF (13 cartes) dispose de sa propre carte et ouvre un atelier épuré ne contenant que ses paramètres exacts + zone de dépôt moderne par glisser-déposer.
+- **Accélération carte graphique complète (`media_gpu_info` + `-hwaccel auto`)** : détection et affichage en direct de la carte graphique (`NVIDIA RTX / NVENC H.264 & HEVC`, `AMD Radeon AMF`, `Intel QuickSync`), décodage matériel CUDA/QSV sur compression et redimensionnement, coupe vidéo instantanée sans perte (`-c copy`), et repli CPU automatique garanti.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

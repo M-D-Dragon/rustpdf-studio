@@ -7,6 +7,7 @@
     FileText,
     Image,
     Film,
+    AudioLines,
     FileSpreadsheet,
     FileCode2,
     FolderKanban,
@@ -21,11 +22,12 @@
   let showGuide = $state(true);
 
   const categories: { id: NavSection; label: string; desc: string; icon: any; color: string }[] = [
-    { id: 'pdf', label: 'PDF', desc: 'Fusion, split, compression, AES', icon: FileText, color: '#e85d3f' },
-    { id: 'media', label: 'Audio & Vidéo', desc: 'Compression rapide, GIF, découpe', icon: Film, color: '#a855f7' },
-    { id: 'image', label: 'Images', desc: 'Formats, retouche, OCR, collage', icon: Image, color: '#38bdf8' },
+    { id: 'video', label: 'Vidéo (7 outils)', desc: 'Compresser GPU, découper, GIF, 720p', icon: Film, color: '#8b5cf6' },
+    { id: 'audio', label: 'Audio (4 outils)', desc: 'Convertir, découper, effets, fusion', icon: AudioLines, color: '#ec4899' },
+    { id: 'pdf', label: 'PDF (13 outils)', desc: 'Fusion, split, censure, signature, AES', icon: FileText, color: '#e85d3f' },
+    { id: 'image', label: 'Images (6 outils)', desc: 'Conversion, taille, filtres, détourage', icon: Image, color: '#38bdf8' },
     { id: 'batch', label: 'Traitement par lots', desc: 'Compresser plusieurs fichiers d’un coup', icon: Layers, color: '#06b6d4' },
-    { id: 'office', label: 'Office', desc: 'CSV, Markdown, suite LibreOffice', icon: FileSpreadsheet, color: '#22c55e' },
+    { id: 'office', label: 'Office (4 outils)', desc: 'CSV, Markdown, Word/Excel/PPT ↔ PDF', icon: FileSpreadsheet, color: '#22c55e' },
     { id: 'latex', label: 'LaTeX Studio', desc: 'Éditeur, modèles & compilation', icon: FileCode2, color: '#f59e0b' },
     { id: 'projects', label: 'Mes Projets', desc: 'Versions & pièces jointes locales', icon: FolderKanban, color: '#ec4899' },
   ];
@@ -89,9 +91,13 @@
     <div class="hero-side panel">
       <div class="side-title">{tr(appStore.language, 'quickAccess')}</div>
       <div class="quick-actions">
-        <button type="button" class="quick-btn" onclick={() => appStore.openTool('media.video')}>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('video.compress')}>
           <Film size={16} />
-          <span>Compresser une Vidéo (rapide)</span>
+          <span>Compresser une Vidéo (GPU)</span>
+        </button>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('audio.convert')}>
+          <AudioLines size={16} />
+          <span>Convertir un Audio</span>
         </button>
         <button type="button" class="quick-btn" onclick={() => appStore.openTool('pdf.compress')}>
           <FileText size={16} />
@@ -100,10 +106,6 @@
         <button type="button" class="quick-btn" onclick={() => appStore.openTool('batch.queue')}>
           <Layers size={16} />
           <span>Traitement par lots (Batch)</span>
-        </button>
-        <button type="button" class="quick-btn" onclick={() => appStore.navigate('settings')}>
-          <ShieldCheck size={16} />
-          <span>Diagnostic moteurs</span>
         </button>
       </div>
     </div>

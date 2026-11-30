@@ -8,25 +8,58 @@ export type LazyViewLoader = () => Promise<{ default: Component<any> }>;
 const pdfLoader: LazyViewLoader = () => import('$lib/modules/pdf/PdfWorkbench.svelte');
 const imageLoader: LazyViewLoader = () => import('$lib/modules/image/ImageWorkbench.svelte');
 const mediaLoader: LazyViewLoader = () => import('$lib/modules/media/MediaWorkbench.svelte');
+const officeLoader: LazyViewLoader = () => import('$lib/modules/office/OfficeWorkbench.svelte');
 
 const toolViewLoaders: Record<string, LazyViewLoader> = {
+  // PDF separated workbenches
   'pdf.merge': pdfLoader,
   'pdf.split': pdfLoader,
   'pdf.organize': pdfLoader,
   'pdf.compress': pdfLoader,
   'pdf.to_images': pdfLoader,
   'pdf.from_images': pdfLoader,
-  'pdf.metadata': pdfLoader,
   'pdf.watermark': pdfLoader,
   'pdf.security': pdfLoader,
   'pdf.redact': pdfLoader,
   'pdf.sign': pdfLoader,
-  'image.transform': imageLoader,
-  'image.collage': imageLoader,
-  'image.ocr': imageLoader,
-  'media.audio': mediaLoader,
+  'pdf.metadata': pdfLoader,
+  'pdf.export_text': pdfLoader,
+  'pdf.extract_images': pdfLoader,
+
+  // Video separated workbenches
+  'video.compress': mediaLoader,
+  'video.convert': mediaLoader,
+  'video.trim': mediaLoader,
+  'video.resize': mediaLoader,
+  'video.gif': mediaLoader,
+  'video.frames': mediaLoader,
+  'video.extract_audio': mediaLoader,
   'media.video': mediaLoader,
-  'office.convert': () => import('$lib/modules/office/OfficeWorkbench.svelte'),
+
+  // Audio separated workbenches
+  'audio.convert': mediaLoader,
+  'audio.trim': mediaLoader,
+  'audio.effects': mediaLoader,
+  'audio.merge': mediaLoader,
+  'media.audio': mediaLoader,
+
+  // Image separated workbenches
+  'image.convert': imageLoader,
+  'image.resize': imageLoader,
+  'image.filters': imageLoader,
+  'image.collage': imageLoader,
+  'image.remove_bg': imageLoader,
+  'image.ocr': imageLoader,
+  'image.transform': imageLoader,
+
+  // Office separated workbenches
+  'office.csv': officeLoader,
+  'office.markdown': officeLoader,
+  'office.suite': officeLoader,
+  'office.pdfa': officeLoader,
+  'office.convert': officeLoader,
+
+  // LaTeX & Batch
   'latex.studio': () => import('$lib/modules/latex/LatexStudio.svelte'),
   'batch.queue': () => import('$lib/modules/batch/BatchWorkbench.svelte'),
 };

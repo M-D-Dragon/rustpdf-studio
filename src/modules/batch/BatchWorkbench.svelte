@@ -1,7 +1,13 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import { appStore } from '$lib/stores/app.svelte';
-  import { api, formatBackendError, type BatchReport } from '$lib/services/tauri';
+  import {
+    api,
+    formatBackendError,
+    type BatchReport,
+    type GpuMediaCapabilities,
+  } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
@@ -14,15 +20,26 @@
   let replaceOriginal = $state(false);
   let busy = $state(false);
   let report = $state<BatchReport | null>(null);
+  let gpuCaps = $state<GpuMediaCapabilities | null>(null);
 
   // Shared options
   let format = $state('mp4');
   let quality = $state(85);
   let maxWidth = $state<number | null>(null);
   let crf = $state(26);
+  let codec = $state('h264');
+  let hwMode = $state('auto');
   let speedPreset = $state('auto');
   let targetHeight = $state<number | null>(null);
   let bitrateKbps = $state(192);
+
+  onMount(async () => {
+    try {
+      gpuCaps = await api.mediaGpuInfo();
+    } catch {
+      gpuCaps = null;
+    }
+  });
 
   const modeConfig = {
     video_compress: {
@@ -79,6 +96,8 @@
         quality,
         maxWidth: maxWidth || null,
         crf,
+        codec: mode === 'video_compress' ? codec : null,
+        hwMode: mode === 'video_compress' ? hwMode : null,
         speedPreset,
         targetHeight: mode === 'video_compress' ? targetHeight : null,
         bitrateKbps,
@@ -111,7 +130,11 @@
           <p>{tool.description}</p>
         </div>
       </div>
-      <span class="badge badge-ready">File multi-fichiers</span>
+      <span class="badge badge-ready">
+        {gpuCaps && gpuCaps.detectedGpus.length > 0
+          ? `GPU : ${gpuCaps.detectedGpus[0]}`
+          : 'File multi-fichiers'}
+      </span>
     </div>
 
     <ToolGuideBanner toolId={tool.id} />
@@ -138,11 +161,28 @@
             </select>
           </label>
           <label class="field">
-            <span>Vitesse d’encodage</span>
+            <span>Codec & GPU</span>
+            <select class="select" bind:value={codec}>
+              <option value="h264">H.264 (Universel · GPU/CPU)</option>
+              <option value="hevc">H.265 / HEVC (Compact · GPU)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Accélération matérielle</span>
+            <select class="select" bind:value={hwMode}>
+              <option value="auto">Auto (Carte graphique si dispo)</option>
+              <option value="nvenc">Forcer NVIDIA (NVENC)</option>
+              <option value="amf">Forcer AMD Radeon (AMF)</option>
+              <option value="qsv">Forcer Intel (QuickSync)</option>
+              <option value="cpu">CPU libx264/265 uniquement</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Vitesse CPU (repli)</span>
             <select class="select" bind:value={speedPreset}>
-              <option value="auto">Auto (GPU matériel ou veryfast)</option>
-              <option value="ultrafast">Ultra-rapide CPU</option>
-              <option value="balanced">Qualité équilibrée (fast)</option>
+              <option value="auto">Veryfast (Rapide)</option>
+              <option value="ultrafast">Ultrafast (Max vitesse)</option>
+              <option value="balanced">Fast (Équilibré)</option>
             </select>
           </label>
           <label class="field">

@@ -8,29 +8,33 @@
   let query = $state('');
 
   const categoryMeta: Record<string, { title: string; guide: string }> = {
+    video: {
+      title: 'Vidéo',
+      guide: 'Chaque opération vidéo dispose de sa carte dédiée — toutes gèrent le multi-vidéos en parallèle et l’accélération carte graphique (GPU NVIDIA/AMD/Intel).',
+    },
+    audio: {
+      title: 'Audio',
+      guide: 'Convertissez, découpez, appliquez des effets (volume, vitesse, normalisation, inversion) ou fusionnez plusieurs pistes audio.',
+    },
     pdf: {
-      title: 'Outils PDF',
-      guide: 'Fusionnez, découpez, réorganisez, compressez, annotez ou protégez par mot de passe AES-128 directement en local.',
+      title: 'PDF',
+      guide: 'Fusionnez, découpez, réorganisez, compressez, censurez physiquement, signez ou protégez en AES-128 localement.',
     },
     image: {
-      title: 'Traitement d’images',
-      guide: 'Convertissez (WebP, PNG, JPEG), compressez, recadrez, créez des collages ou détourage + OCR Tesseract.',
+      title: 'Images',
+      guide: 'Chaque traitement d’image a son outil ciblé : conversion/compression, redimensionnement, filtres, collage, détourage ou OCR.',
     },
-    media: {
-      title: 'Audio & Vidéo',
-      guide: 'Compressez rapidement vos vidéos (GPU ou CPU rapide) sans limite de taille, découpez, normalisez ou créez des GIF.',
+    batch: {
+      title: 'Traitement par lots (Batch)',
+      guide: 'Compressez ou convertissez toute une file de vidéos (720p/GPU), PDF, images ou pistes audio en un clic.',
     },
     office: {
-      title: 'Conversions Office',
-      guide: 'Convertissez CSV, Markdown, Word, Excel ou PowerPoint ↔ PDF avec choix du moteur (natif Rust ou LibreOffice).',
+      title: 'Office',
+      guide: 'Convertissez CSV, Markdown, Word, Excel, PowerPoint et PDF/A en choisissant le moteur adapté.',
     },
     latex: {
       title: 'LaTeX Studio',
       guide: 'Rédigez en LaTeX avec 12 modèles complets, aperçu structuré en direct et compilation isolée.',
-    },
-    batch: {
-      title: 'Traitement par lots (Batch)',
-      guide: 'Gagnez du temps en compressant ou convertissant une file complète de PDF, images, vidéos ou pistes audio d’un seul clic.',
     },
     projects: {
       title: 'Projets',
@@ -39,8 +43,9 @@
   };
 
   const orderedCategories: ModuleCategory[] = [
+    'video',
+    'audio',
     'pdf',
-    'media',
     'image',
     'batch',
     'office',
@@ -81,14 +86,14 @@
         {#if categoryFilter && categoryMeta[categoryFilter]}
           {categoryMeta[categoryFilter].guide}
         {:else}
-          Cliquez sur n’importe quelle carte pour ouvrir l’atelier correspondant, voir le mode d’emploi et tester sur vos fichiers.
+          Chaque outil a sa propre carte dédiée : cliquez sur l’action souhaitée pour ouvrir uniquement ses options.
         {/if}
       </p>
     </div>
 
     <div class="catalog-search">
       <Search size={15} />
-      <input bind:value={query} type="text" placeholder="Rechercher un outil (ex: vidéo, pdf, aes...)" />
+      <input bind:value={query} type="text" placeholder="Rechercher un outil (ex: compresser, gif, 720p...)" />
     </div>
   </div>
 
@@ -96,18 +101,15 @@
     <div class="catalog-tip panel">
       <Info size={16} />
       <span>
-        Astuce : les outils sont classés ci-dessous par famille. À l’intérieur de chaque outil, un encadré
-        <strong>« Comment ça marche »</strong> et un <strong>aperçu de taille estimée</strong> vous guident avant validation.
+        Chaque fonction est maintenant séparée en carte individuelle pour accéder directement au bon écran sans réglages inutiles.
       </span>
     </div>
 
     {#each groupedByCategory as group}
       <section class="cat-section">
         <div class="cat-section-head">
-          <div>
-            <h2>{group.meta.title} <span class="cat-count tabular-nums">{group.items.length}</span></h2>
-            <p>{group.meta.guide}</p>
-          </div>
+          <h2>{group.meta.title} <span class="cat-count tabular-nums">{group.items.length}</span></h2>
+          <p>{group.meta.guide}</p>
         </div>
         <div class="catalog-grid">
           {#each group.items as tool (tool.id)}
@@ -192,6 +194,8 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
   }
 
   .cat-section-head h2 {
@@ -218,7 +222,7 @@
 
   .catalog-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 14px;
   }
 </style>

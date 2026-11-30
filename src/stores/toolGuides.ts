@@ -5,185 +5,304 @@ export interface ToolGuide {
 }
 
 export const toolGuides: Record<string, ToolGuide> = {
+  // Vidéo
+  'video.compress': {
+    what: 'Réduit fortement le poids d’une ou plusieurs vidéos en utilisant votre carte graphique (NVIDIA NVENC / AMD AMF / Intel QSV) et l’encodage H.264 ou HEVC (H.265).',
+    steps: [
+      'Glissez 1 ou plusieurs vidéos dans la zone dédiée (aucune limite de taille).',
+      'Choisissez Codec (HEVC = ~35% plus léger, H.264 = compatibilité maximale), Résolution (ex: 720p) et CRF.',
+      'Cliquez sur Compresser : vos vidéos sont traitées en parallèle et remplacent l’original si l’option est cochée.',
+    ],
+    tips: [
+      'Si votre PC possède une carte RTX/GTX NVIDIA ou AMD Radeon, elle est détectée automatiquement dès l’ouverture.',
+    ],
+  },
+  'video.convert': {
+    what: 'Convertit le format conteneur de vos vidéos (MP4, WebM, MKV, MOV) sur un ou plusieurs fichiers en même temps.',
+    steps: [
+      'Déposez vos vidéos sources.',
+      'Sélectionnez le format cible (ex: MP4) et la concurrence parallèle (1 à 4).',
+      'Cliquez sur Convertir.',
+    ],
+    tips: ['Vous pouvez cocher « Remplacer directement » pour supprimer les anciens fichiers après conversion réussie.'],
+  },
+  'video.trim': {
+    what: 'Découpe un extrait précis de vos vidéos (par défaut en coupe instantanée sans perte ni ré-encodage).',
+    steps: [
+      'Déposez votre ou vos vidéos.',
+      'Indiquez le moment de Début (en secondes) et la Durée (0 = jusqu’à la fin).',
+      'Cliquez sur Découper.',
+    ],
+    tips: ['Le mode « Coupe instantanée (-c copy) » découpe même une vidéo de 2 Go en quelques secondes.'],
+  },
+  'video.resize': {
+    what: 'Redimensionne vos vidéos en 1080p, 720p, 480p ou 360p avec accélération GPU.',
+    steps: [
+      'Sélectionnez une ou plusieurs vidéos.',
+      'Choisissez la hauteur cible (720p recommandé pour le web) et le codec.',
+      'Validez l’exécution.',
+    ],
+    tips: ['La largeur est calculée automatiquement pour ne jamais déformer l’image.'],
+  },
+  'video.gif': {
+    what: 'Transforme un extrait vidéo en GIF animé net grâce à une palette 2 passes dédiée.',
+    steps: [
+      'Importez votre vidéo.',
+      'Réglez les FPS (12 recommandé), la hauteur et la plage Début / Durée.',
+      'Cliquez sur Créer GIF.',
+    ],
+    tips: ['Limitez la durée à 5–15 secondes et 480p pour garder un GIF léger.'],
+  },
+  'video.frames': {
+    what: 'Extrait les images individuelles (PNG) d’une ou plusieurs vidéos selon le nombre d’images/seconde.',
+    steps: [
+      'Ajoutez une ou plusieurs vidéos.',
+      'Indiquez combien d’images extraire par seconde (FPS) puis choisissez le dossier de sortie.',
+    ],
+    tips: ['Avec 1 FPS, une vidéo de 30s génère 30 images PNG nettes.'],
+  },
+  'video.extract_audio': {
+    what: 'Récupère uniquement la bande son MP3 d’une ou plusieurs vidéos en parallèle.',
+    steps: [
+      'Glissez vos vidéos.',
+      'Cliquez sur Extraire Audio pour obtenir vos pistes MP3.',
+    ],
+    tips: ['Pratique pour isoler la voix d’une conférence ou d’un enregistrement.'],
+  },
+
+  // Audio
+  'audio.convert': {
+    what: 'Convertissez MP3, WAV, OGG, FLAC, M4A, AAC et Opus entre eux localement.',
+    steps: [
+      'Glissez votre fichier audio ou vidéo source.',
+      'Choisissez le format de sortie et le bitrate.',
+      'Cliquez sur Convertir.',
+    ],
+    tips: ['FLAC et WAV conservent la qualité originale sans perte ; MP3/AAC réduisent la taille.'],
+  },
+  'audio.trim': {
+    what: 'Découpez un extrait audio précis en indiquant le début et la durée en secondes.',
+    steps: [
+      'Déposez votre piste audio.',
+      'Saisissez Début (s) et Durée (s) puis le format de sortie.',
+      'Cliquez sur Découper.',
+    ],
+    tips: ['Laissez Durée à 0 pour conserver jusqu’à la fin du morceau.'],
+  },
+  'audio.effects': {
+    what: 'Ajustez le volume, accélérez/ralentissez la vitesse (atempo), normalisez (EBU R128) ou inversez l’audio.',
+    steps: [
+      'Importez votre fichier audio.',
+      'Réglez le multiplicateur de volume, la vitesse et les options de normalisation ou d’inversion.',
+      'Cliquez sur Appliquer.',
+    ],
+    tips: ['La normalisation EBU R128 harmonise le volume sonore aux standards broadcast.'],
+  },
+  'audio.merge': {
+    what: 'Assemblez plusieurs fichiers audio bout à bout dans un seul fichier.',
+    steps: [
+      'Ajoutez 2 fichiers audio ou plus dans l’ordre désiré (flèches ↑/↓).',
+      'Choisissez le format de sortie et cliquez sur Fusionner.',
+    ],
+    tips: ['Les fichiers originaux restent intacts.'],
+  },
+
+  // PDF
   'pdf.merge': {
     what: 'Assemble plusieurs fichiers PDF en un seul document dans l’ordre exact affiché dans la liste.',
     steps: [
-      'Glissez vos PDF dans la zone ci-dessous ou cliquez pour les sélectionner.',
-      'Utilisez les flèches ↑ / ↓ pour ajuster l’ordre des documents.',
-      'Vérifiez le nombre total de pages dans l’aperçu estimé puis cliquez sur « Valider et exécuter ».',
+      'Glissez vos PDF dans la zone ci-dessous.',
+      'Réordonnez-les avec ↑ / ↓ puis cliquez sur Fusionner.',
     ],
     tips: ['Les fichiers originaux ne sont jamais modifiés lors d’une fusion.'],
   },
   'pdf.split': {
-    what: 'Découpe un document PDF page par page ou extrait uniquement les pages qui vous intéressent (ex: 1-3, 7).',
+    what: 'Découpe un document PDF page par page ou extrait uniquement les pages choisies (ex: 1-3, 7).',
     steps: [
-      'Sélectionnez un fichier PDF source.',
-      'Choisissez « 1 PDF par page » ou « Extraire la sélection en 1 PDF » et précisez les numéros de pages.',
-      'Cliquez sur « Valider et exécuter » puis indiquez le dossier de destination.',
+      'Sélectionnez un PDF.',
+      'Choisissez « 1 PDF par page » ou « Extraire la sélection » et précisez les pages.',
     ],
-    tips: ['Exemples de sélection : « all » (toutes les pages), « 1-5 », « 1, 4, 8-10 ».'],
+    tips: ['Exemples : « all », « 1-5 », « 1, 4, 8-10 ».'],
   },
   'pdf.organize': {
-    what: 'Permet de supprimer des pages inutiles, changer l’ordre des pages, les pivoter à 90° ou rogner leurs bordures.',
+    what: 'Supprimez des pages, changez leur ordre, pivotez à 90° ou rognez les bordures sur vignettes.',
     steps: [
-      'Ajoutez votre PDF : les miniatures s’affichent automatiquement.',
-      'Réordonnez (↑/↓), pivotez ou supprimez les pages souhaitées directement sur les vignettes.',
-      'Activez « Remplacer directement » si vous voulez écraser l’ancien fichier, sinon choisissez un nouveau nom.',
+      'Importez votre PDF : les miniatures s’affichent automatiquement.',
+      'Réordonnez, pivotez ou supprimez les pages puis validez.',
     ],
-    tips: ['Le rognage en points (pt) réduit les marges blanches sur toutes les pages conservées (28 pt ≈ 1 cm).'],
+    tips: ['28 pt de rognage ≈ 1 cm sur chaque bord.'],
   },
   'pdf.compress': {
-    what: 'Réduit la taille d’un PDF en compressant les flux internes (FlateDecode) et en supprimant les objets orphelins.',
+    what: 'Réduit la taille d’un PDF en compressant les flux internes (FlateDecode) et en purgeant les objets inutiles.',
     steps: [
-      'Déposez votre PDF : l’aperçu affiche la quantité d’objets non compressés détectés et le gain estimé.',
-      'Cochez « Remplacer directement » si vous ne souhaitez pas garder de doublon.',
-      'Cliquez sur « Valider et exécuter ».',
+      'Déposez votre PDF et consultez le gain estimé.',
+      'Cliquez sur Compresser (ou cochez Remplacer directement).',
     ],
-    tips: ['Aucun contenu visuel n’est supprimé : la compression reste fidèle à l’original.'],
+    tips: ['Aucun contenu visuel n’est dégradé.'],
   },
   'pdf.to_images': {
-    what: 'Convertit chaque page d’un PDF en image nette (PNG, JPEG ou WebP) grâce au moteur natif Rust.',
+    what: 'Convertit chaque page d’un PDF en image PNG, JPEG ou WebP haute netteté.',
     steps: [
-      'Choisissez le PDF source.',
-      'Sélectionnez le format d’image et la netteté en DPI (150 DPI pour écran, 300 DPI pour impression).',
-      'Validez et choisissez le dossier où enregistrer les images générées.',
+      'Choisissez le PDF, le format image et les DPI (150 écran, 300 impression).',
+      'Sélectionnez le dossier de destination.',
     ],
-    tips: ['Plus le DPI est élevé, plus l’image est grande et nette (mais plus lourde).'],
+    tips: ['Rendu natif Rust sans logiciel externe.'],
   },
   'pdf.from_images': {
-    what: 'Regroupe une ou plusieurs photos/images dans un seul document PDF mis en page proprement.',
+    what: 'Assemble plusieurs images/scans en un seul PDF mis en page.',
     steps: [
       'Ajoutez vos images dans l’ordre voulu.',
-      'Choisissez la mise en page (A4, US Letter ou ajustée exactement à chaque image) et la marge.',
-      'Cliquez sur « Valider et exécuter ».',
+      'Choisissez A4, US Letter ou ajusté à l’image.',
     ],
-    tips: ['L’option « Ajusté à chaque image » évite les bandes blanches sur les documents scannés.'],
-  },
-  'pdf.metadata': {
-    what: 'Lit et modifie les informations du PDF (Titre, Auteur, Sujet), ou permet d’extraire le texte brut/Markdown/HTML et les images intégrées.',
-    steps: [
-      'Importez votre PDF pour charger automatiquement ses propriétés actuelles.',
-      'Modifiez les champs ou cochez « Purger toutes les métadonnées » pour anonymiser le fichier.',
-      'Utilisez les boutons dédiés pour enregistrer le PDF ou exporter texte/images.',
-    ],
-    tips: ['Utile avant d’envoyer un document confidentiel afin d’effacer l’auteur ou le logiciel d’origine.'],
+    tips: ['Parfait pour regrouper des photos de documents.'],
   },
   'pdf.watermark': {
-    what: 'Ajoute des numéros de page, un texte filigrane en diagonale (ex: CONFIDENTIEL) ou un logo en tampon.',
+    what: 'Ajoute des numéros de page, un texte filigrane en diagonale ou un tampon image.',
     steps: [
-      'Sélectionnez votre PDF et activez les éléments souhaités (numéros, filigrane, image).',
-      'Consultez l’estimation avant validation.',
-      'Exécutez vers un nouveau fichier ou remplacez directement l’original.',
+      'Sélectionnez le PDF et activez numéros / filigrane / logo.',
+      'Validez vers un nouveau fichier ou en remplacement direct.',
     ],
-    tips: ['Laissez le champ filigrane vide si vous voulez uniquement numéroter les pages.'],
+    tips: ['Laissez le filigrane vide pour numéroter uniquement.'],
   },
   'pdf.security': {
-    what: 'Protège un PDF avec chiffrement AES-128 par mot de passe et contrôle d’impression/copie, ou déverrouille un PDF protégé.',
+    what: 'Chiffre un PDF en AES-128 par mot de passe (avec contrôle impression/copie) ou le déverrouille.',
     steps: [
-      'Choisissez « Protéger (AES-128) » ou « Déverrouiller ».',
-      'Saisissez le mot de passe d’ouverture (et les permissions souhaitées).',
-      'Validez : vous pouvez remplacer l’ancien PDF directement ou créer une copie sécurisée.',
+      'Choisissez Protéger (AES-128) ou Déverrouiller.',
+      'Saisissez le mot de passe et validez.',
     ],
-    tips: ['En cas de perte du mot de passe d’un PDF chiffré en AES-128, il est impossible de le récupérer.'],
+    tips: ['Conservez précieusement le mot de passe : aucun contournement n’est possible.'],
   },
   'pdf.redact': {
-    what: 'Supprime physiquement des mots ou numéros sensibles directement dans le code interne du PDF et purge métadonnées, commentaires et scripts cachés.',
+    what: 'Supprime physiquement des mots sensibles des flux PDF et purge métadonnées, commentaires et scripts.',
     steps: [
-      'Déposez votre PDF et listez un terme sensible par ligne (nom, IBAN, e-mail, référence...).',
-      'Laissez coché l’assainissement complet pour effacer aussi auteur, commentaires/annotations et actions JavaScript.',
-      'Validez : les termes censurés deviennent irrécupérables même par copier-coller.',
+      'Listez un mot/référence par ligne (IBAN, e-mail, nom...).',
+      'Validez pour effacer définitivement ces chaînes du fichier.',
     ],
-    tips: ['La censure textuelle agit sur le texte natif du PDF (pour un document scanné en image, passez d’abord par OCR ou Image).'],
+    tips: ['Les chaînes supprimées deviennent irrécupérables même par copier-coller.'],
   },
   'pdf.sign': {
-    what: 'Dessinez votre signature manuscrite à la souris ou au stylet et apposez-la avec date et empreinte d’intégrité SHA-256 sur votre PDF.',
+    what: 'Dessinez votre signature manuscrite et apposez-la avec date et empreinte SHA-256.',
     steps: [
-      'Indiquez votre nom (signataire), motif/lieu optionnels et la page cible (dernière page ou toutes).',
-      'Dessinez votre signature dans le pavé blanc ci-dessous.',
-      'Validez pour incruster la cartouche signée dans le PDF.',
+      'Saisissez votre nom et tracez votre signature dans le pavé blanc.',
+      'Choisissez l’emplacement et validez.',
     ],
-    tips: ['L’empreinte SHA-256 permet de vérifier ultérieurement que le document n’a subi aucune altération.'],
+    tips: ['L’empreinte SHA-256 certifie l’intégrité du document au moment de la signature.'],
   },
-  'image.transform': {
-    what: 'Convertit (WebP, PNG, JPEG, BMP, TIFF), compresse, redimensionne, pivote et applique filtres ou retouches lumineuses.',
+  'pdf.metadata': {
+    what: 'Lit, modifie ou efface entièrement les métadonnées (Titre, Auteur, Sujet, Mots-clés, XMP).',
     steps: [
-      'Déposez une image : les dimensions finales et la fourchette de poids s’affichent en direct.',
-      'Réglez le format, la qualité, la taille ou les filtres.',
-      'Cochez « Remplacer directement » pour convertir l’image sur place, puis validez.',
+      'Importez votre PDF pour afficher ses propriétés.',
+      'Modifiez les champs ou cochez « Purger toutes les métadonnées » puis validez.',
     ],
-    tips: ['Le format WebP offre souvent un poids 2 à 3 fois inférieur au PNG/JPEG à qualité égale.'],
+    tips: ['Utile pour anonymiser un document avant partage.'],
+  },
+  'pdf.export_text': {
+    what: 'Extrait le texte d’un PDF vers TXT, Markdown (.md) ou HTML structuré.',
+    steps: [
+      'Sélectionnez le PDF, le format de sortie et les pages.',
+      'Cliquez sur Exporter le texte.',
+    ],
+    tips: ['Un aperçu du texte extrait s’affiche directement sous le bouton.'],
+  },
+  'pdf.extract_images': {
+    what: 'Extrait toutes les images embarquées dans les pages d’un fichier PDF.',
+    steps: [
+      'Sélectionnez le PDF.',
+      'Cliquez sur Extraire les images et choisissez le dossier cible.',
+    ],
+    tips: ['Conserve la qualité d’origine des images stockées dans le PDF.'],
+  },
+
+  // Images
+  'image.convert': {
+    what: 'Convertit vos images entre WebP, PNG, JPEG, BMP et TIFF tout en contrôlant la compression.',
+    steps: [
+      'Déposez une image pour voir le poids estimé.',
+      'Choisissez le format cible et la qualité puis validez.',
+    ],
+    tips: ['WebP offre souvent un poids 2 à 3× plus faible pour le web.'],
+  },
+  'image.resize': {
+    what: 'Redimensionne, pivote (90°/180°/270°) et inverse (miroir H/V) vos images avec rééchantillonnage Lanczos3.',
+    steps: [
+      'Glissez votre image.',
+      'Indiquez la largeur/hauteur ou la rotation puis validez.',
+    ],
+    tips: ['Ne remplir que la largeur permet de garder automatiquement le bon ratio.'],
+  },
+  'image.filters': {
+    what: 'Appliquez filtres (Sépia, N&B, Négatif, Flou) et ajustez luminosité, contraste, saturation et netteté.',
+    steps: [
+      'Importez une image.',
+      'Réglez les curseurs visuels puis enregistrez.',
+    ],
+    tips: ['Compatible avec le remplacement direct sécurisé.'],
   },
   'image.collage': {
-    what: 'Assemble automatiquement plusieurs photos en une grille régulière (planche contact ou mosaïque).',
+    what: 'Assemble plusieurs images en une grille régulière ou planche contact.',
     steps: [
-      'Ajoutez plusieurs images dans la liste.',
-      'Définissez le nombre de colonnes, la largeur d’une vignette et l’espacement en pixels.',
-      'Vérifiez la taille finale en pixels dans l’aperçu puis cliquez sur « Valider et exécuter ».',
+      'Ajoutez vos images dans l’ordre.',
+      'Définissez colonnes, taille des vignettes et espacement.',
     ],
-    tips: ['Les images sont recadrées proprement au même format carré dans la grille.'],
+    tips: ['L’aperçu affiche la taille exacte en pixels de la grille finale.'],
+  },
+  'image.remove_bg': {
+    what: 'Supprime l’arrière-plan uni d’une image en PNG transparent (détourage connecté depuis les bords).',
+    steps: [
+      'Sélectionnez votre image.',
+      'Ajustez la tolérance et cliquez sur Détourer le fond.',
+    ],
+    tips: ['L’algorithme BFS préserve les zones claires à l’intérieur du sujet.'],
   },
   'image.ocr': {
-    what: 'Extrait le texte contenu dans une image scannée (via Tesseract OCR) ou supprime un fond uni en PNG transparent.',
+    what: 'Lit et extrait le texte d’une image ou capture d’écran via Tesseract OCR.',
     steps: [
-      'Sélectionnez une image ou capture d’écran.',
-      'Cliquez sur « Lancer OCR » pour lire le texte, ou ajustez la tolérance et cliquez sur « Valider et détourer ».',
+      'Importez une image contenant du texte.',
+      'Vérifiez la langue (ex: fra+eng) et cliquez sur Lancer OCR.',
     ],
-    tips: ['Pour l’OCR multilingue, utilisez « fra+eng » (nécessite Tesseract installé sur Windows).'],
+    tips: ['Nécessite Tesseract OCR installé dans le système ou configuré dans Paramètres.'],
   },
-  'media.audio': {
-    what: 'Convertit, découpe, fusionne, ajuste le volume, normalise (EBU R128) ou extrait la piste audio d’une vidéo sans limite de taille.',
+
+  // Batch, Office, LaTeX, Projets
+  'batch.queue': {
+    what: 'Traite toute une série de fichiers (Vidéos GPU/720p, PDF, Images, Audio) en une seule opération.',
     steps: [
-      'Glissez un fichier audio ou vidéo (aucune limite de taille).',
-      'Choisissez l’opération (convertir, découper, extraire audio d’une vidéo, normaliser...).',
-      'Consultez l’estimation du poids final et cliquez sur « Valider et exécuter ».',
+      'Choisissez le type de lot et glissez vos fichiers.',
+      'Réglez les options communes et lancez le traitement.',
     ],
-    tips: ['Le format MP3 à 192 kbps convient à la plupart des usages ; FLAC est sans perte.'],
+    tips: ['Vous pouvez remplacer chaque fichier directement ou exporter dans un dossier.'],
   },
-  'media.video': {
-    what: 'Compresse, convertit, découpe, crée des GIF, extrait des frames ou de l’audio sur UNE ou PLUSIEURS vidéos en même temps (en parallèle, sans limite de taille).',
-    steps: [
-      'Glissez 1 ou plusieurs vidéos dans la zone ci-dessous.',
-      'Réglez les paramètres une seule fois (ils remplissent toutes les vidéos automatiquement) ou cliquez sur « Personnaliser chaque vidéo ».',
-      'Choisissez le nombre de vidéos traitées simultanément (2 à 4 en parallèle) et validez.',
-    ],
-    tips: [
-      'CRF : plus le chiffre est bas (ex: 20), meilleure est l’image ; 26–28 réduit fortement le poids tout en restant net.',
-      'Le mode « Auto (GPU / Rapide) » utilise NVIDIA/AMD/Intel si présent, sinon libx264 veryfast multi-cœurs + copie audio directe.',
-    ],
+  'office.csv': {
+    what: 'Convertit des tableaux CSV en PDF formaté ou extrait des données tabulaires PDF vers CSV.',
+    steps: ['Choisissez le sens (CSV → PDF ou PDF → CSV) et sélectionnez votre fichier.'],
+    tips: ['100% natif Rust, sans LibreOffice requis.'],
   },
-  'office.convert': {
-    what: 'Convertit des tableaux CSV, documents Markdown/Texte ou fichiers bureautiques Word/Excel/PowerPoint ↔ PDF.',
+  'office.markdown': {
+    what: 'Convertit des fichiers Markdown (.md) ou texte (.txt) en document PDF structuré.',
+    steps: ['Sélectionnez votre fichier .md ou .txt et lancez la conversion.'],
+    tips: ['Gère titres, listes et blocs techniques nativement en Rust.'],
+  },
+  'office.suite': {
+    what: 'Convertit Word, Excel et PowerPoint ↔ PDF en choisissant le moteur (Modifiable Rust, Visuel, OCR ou LibreOffice).',
     steps: [
-      'Choisissez le type de conversion et le moteur (« Automatique » recommandé).',
-      'Sélectionnez le fichier source puis consultez l’aperçu avant validation.',
-      'Cliquez sur « Valider et convertir ».',
+      'Sélectionnez le sens de conversion et le moteur souhaité.',
+      'Importez le fichier puis validez.',
     ],
-    tips: ['CSV ↔ PDF, Markdown → PDF et PDF → Word (mode modifiable/visuel) fonctionnent sans LibreOffice.'],
+    tips: ['PDF → Word fonctionne même sans LibreOffice grâce au moteur OOXML natif Rust.'],
+  },
+  'office.pdfa': {
+    what: 'Normalise un PDF standard vers le format d’archivage long terme PDF/A-2b.',
+    steps: ['Importez un PDF et lancez la normalisation Ghostscript.'],
+    tips: ['Nécessite Ghostscript (gs) sur la machine.'],
   },
   'latex.studio': {
-    what: 'Éditeur LaTeX avec coloration syntaxique, 12 modèles complets, aperçu structuré instantané et compilation PDF sécurisée.',
-    steps: [
-      'Choisissez un modèle prêt à l’emploi ou rédigez votre code LaTeX.',
-      'Suivez le plan et l’aperçu en direct à droite.',
-      'Cliquez sur « Compiler PDF » si Tectonic ou MiKTeX est installé.',
-    ],
-    tips: ['Chaque projet peut être sauvegardé avec historique des versions dans « Mes Projets ».'],
-  },
-  'batch.queue': {
-    what: 'Applique la même action (compression PDF, conversion d’images, compression vidéo rapide ou audio) à toute une série de fichiers d’un coup.',
-    steps: [
-      'Choisissez le type de lot (PDF, Images, Vidéos ou Audio) puis glissez 2 à 100+ fichiers.',
-      'Réglez les paramètres communs et consultez le gain estimé avant lancement.',
-      'Choisissez soit un dossier de sortie, soit « Remplacer chaque fichier d’origine directement », puis lancez le lot.',
-    ],
-    tips: ['Vous pouvez annuler un lot à tout moment ; les fichiers déjà traités restent intacts.'],
+    what: 'Éditeur LaTeX avec coloration syntaxique, 12 modèles, aperçu structuré et compilation PDF.',
+    steps: ['Choisissez un modèle ou rédigez, puis compilez en PDF via Tectonic/MiKTeX.'],
+    tips: ['Sauvegardez avec historique des versions dans Mes Projets.'],
   },
   'projects.workspace': {
-    what: 'Organise vos documents LaTeX et pièces jointes en projets locaux avec sauvegardes versionnées et déduplication SHA-256.',
-    steps: [
-      'Créez un nouveau projet ou ouvrez-en un existant.',
-      'Modifiez le contenu, créez un instantané nommé et joignez des fichiers annexes.',
-    ],
-    tips: ['Tout reste stocké localement dans SQLite sur votre ordinateur.'],
+    what: 'Organise vos documents LaTeX et pièces jointes en projets locaux dans SQLite.',
+    steps: ['Créez un projet, éditez, créez des instantanés versionnés et joignez des fichiers.'],
+    tips: ['Déduplication SHA-256 automatique pour économiser l’espace disque.'],
   },
 };

@@ -13,7 +13,7 @@ use tokio::sync::OnceCell;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-static HW_H264_ENCODER: OnceCell<Option<&'static str>> = OnceCell::const_new();
+static GPU_CAPS_CACHE: OnceCell<GpuMediaCapabilities> = OnceCell::const_new();
 
 fn apply_no_window(cmd: &mut Command) {
     #[cfg(windows)]
@@ -24,6 +24,16 @@ fn apply_no_window(cmd: &mut Command) {
     {
         let _ = cmd;
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuMediaCapabilities {
+    pub detected_gpus: Vec<String>,
+    pub h264_encoder: Option<String>,
+    pub hevc_encoder: Option<String>,
+    pub available_encoders: Vec<String>,
+    pub hwaccel_decode: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -51,12 +61,14 @@ pub struct StreamInfo {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioOptions {
-    pub operation: String, // convert, trim, merge, extract, volume, normalize
+    pub operation: String, // convert, trim, merge, extract, volume, normalize, effects
     pub output_format: String,
     pub bitrate_kbps: Option<u32>,
     pub start_sec: Option<f64>,
     pub duration_sec: Option<f64>,
     pub volume_factor: Option<f32>,
+    pub speed_factor: Option<f32>,
+    pub reverse: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,7 +77,10 @@ pub struct VideoOptions {
     pub operation: String, // convert, compress, trim, frames, gif, extract_audio, resize
     pub output_format: String,
     pub crf: Option<u8>,
-    pub speed_preset: Option<String>, // auto (GPU or veryfast), ultrafast, fast, balanced
+    pub codec: Option<String>,        // h264 | hevc
+    pub hw_mode: Option<String>,      // auto | nvenc | amf | qsv | cpu
+    pub speed_preset: Option<String>, // auto | ultrafast | balanced
+    pub fast_trim: Option<bool>,
     pub start_sec: Option<f64>,
     pub duration_sec: Option<f64>,
     pub target_height: Option<u32>,
@@ -98,42 +113,146 @@ pub fn resolve_ffprobe(settings: &AppSettings) -> Option<PathBuf> {
     resolve_binary(None, &["ffprobe"])
 }
 
-/// Lazily probes hardware H.264 encoders (NVENC, AMF, QSV) only when video compression is requested.
-async fn detect_hw_h264_encoder(ffmpeg: &Path) -> Option<&'static str> {
-    *HW_H264_ENCODER
-        .get_or_init(|| async {
-            for candidate in ["h264_nvenc", "h264_amf", "h264_qsv"] {
-                let mut cmd = Command::new(ffmpeg);
-                apply_no_window(&mut cmd);
-                cmd.args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=c=black:s=128x128:d=0.04",
-                    "-frames:v",
-                    "1",
-                    "-c:v",
-                    candidate,
-                    "-f",
-                    "null",
-                    "-",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-                if let Ok(Ok(status)) =
-                    tokio::time::timeout(Duration::from_secs(3), cmd.status()).await
-                {
-                    if status.success() {
-                        return Some(candidate);
+async fn probe_single_encoder(ffmpeg: &Path, encoder: &str) -> bool {
+    let mut cmd = Command::new(ffmpeg);
+    apply_no_window(&mut cmd);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x256:d=0.04",
+        "-frames:v",
+        "1",
+        "-c:v",
+        encoder,
+        "-f",
+        "null",
+        "-",
+    ])
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    matches!(
+        tokio::time::timeout(Duration::from_secs(3), cmd.status()).await,
+        Ok(Ok(s)) if s.success()
+    )
+}
+
+async fn detect_gpu_names(has_nvenc: bool, has_amf: bool, has_qsv: bool) -> Vec<String> {
+    let mut gpus = Vec::new();
+    if has_nvenc {
+        let mut cmd = Command::new("nvidia-smi");
+        apply_no_window(&mut cmd);
+        cmd.args(["--query-gpu=name", "--format=csv,noheader"]);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        gpus.push(trimmed.to_string());
                     }
                 }
             }
-            None
+        }
+        if gpus.is_empty() {
+            gpus.push("NVIDIA GPU (NVENC)".to_string());
+        }
+    }
+    if has_amf {
+        gpus.push("AMD Radeon Graphics (AMF)".to_string());
+    }
+    if has_qsv {
+        gpus.push("Intel Graphics (QuickSync)".to_string());
+    }
+    gpus
+}
+
+/// Lazily probes available GPU hardware encoders (NVENC, AMF, QSV for H.264 & HEVC) once per session.
+pub async fn probe_gpu_capabilities(settings: &AppSettings) -> GpuMediaCapabilities {
+    let Ok(ffmpeg) = resolve_ffmpeg(settings) else {
+        return GpuMediaCapabilities {
+            detected_gpus: vec![],
+            h264_encoder: None,
+            hevc_encoder: None,
+            available_encoders: vec![],
+            hwaccel_decode: None,
+        };
+    };
+
+    GPU_CAPS_CACHE
+        .get_or_init(|| async move {
+            let candidates = [
+                "h264_nvenc",
+                "hevc_nvenc",
+                "h264_qsv",
+                "hevc_qsv",
+                "h264_amf",
+                "hevc_amf",
+            ];
+            let mut available = Vec::new();
+            for enc in candidates {
+                if probe_single_encoder(&ffmpeg, enc).await {
+                    available.push(enc.to_string());
+                }
+            }
+
+            let h264_encoder = ["h264_nvenc", "h264_qsv", "h264_amf"]
+                .iter()
+                .find(|c| available.iter().any(|a| a == *c))
+                .map(|s| (*s).to_string());
+            let hevc_encoder = ["hevc_nvenc", "hevc_qsv", "hevc_amf"]
+                .iter()
+                .find(|c| available.iter().any(|a| a == *c))
+                .map(|s| (*s).to_string());
+
+            let has_nvenc = available.iter().any(|e| e.ends_with("_nvenc"));
+            let has_amf = available.iter().any(|e| e.ends_with("_amf"));
+            let has_qsv = available.iter().any(|e| e.ends_with("_qsv"));
+
+            let detected_gpus = detect_gpu_names(has_nvenc, has_amf, has_qsv).await;
+            let hwaccel_decode = if has_nvenc {
+                Some("cuda / auto".to_string())
+            } else if has_qsv {
+                Some("qsv / auto".to_string())
+            } else if has_amf {
+                Some("AMF".to_string())
+            } else {
+                None
+            };
+
+            GpuMediaCapabilities {
+                detected_gpus,
+                h264_encoder,
+                hevc_encoder,
+                available_encoders: available,
+                hwaccel_decode,
+            }
         })
         .await
+        .clone()
+}
+
+pub fn pick_hw_encoder(caps: &GpuMediaCapabilities, codec: &str, hw_mode: &str) -> Option<String> {
+    if hw_mode == "cpu" {
+        return None;
+    }
+    let want_hevc = codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265");
+    let order: &[&str] = match (hw_mode, want_hevc) {
+        ("nvenc", true) => &["hevc_nvenc"],
+        ("nvenc", false) => &["h264_nvenc"],
+        ("amf", true) => &["hevc_amf"],
+        ("amf", false) => &["h264_amf"],
+        ("qsv", true) => &["hevc_qsv"],
+        ("qsv", false) => &["h264_qsv"],
+        (_, true) => &["hevc_nvenc", "hevc_qsv", "hevc_amf"],
+        (_, false) => &["h264_nvenc", "h264_qsv", "h264_amf"],
+    };
+    order
+        .iter()
+        .find(|c| caps.available_encoders.iter().any(|a| a == *c))
+        .map(|s| (*s).to_string())
 }
 
 pub async fn probe_media(input: &Path, settings: &AppSettings) -> AppResult<MediaInfo> {
@@ -341,6 +460,28 @@ where
     Ok(())
 }
 
+/// Builds audio filter chain supporting volume, speed (`atempo`), loudness normalization, and reverse (`areverse`).
+pub fn build_audio_filters(opts: &AudioOptions) -> Option<String> {
+    let mut chain = Vec::new();
+    if opts.operation == "normalize" {
+        chain.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
+    }
+    if let Some(vol) = opts.volume_factor.filter(|&v| (v - 1.0).abs() > 0.02) {
+        chain.push(format!("volume={:.2}", vol.clamp(0.1, 5.0)));
+    }
+    if let Some(spd) = opts.speed_factor.filter(|&s| (s - 1.0).abs() > 0.02) {
+        chain.push(format!("atempo={:.2}", spd.clamp(0.5, 2.0)));
+    }
+    if opts.reverse.unwrap_or(false) {
+        chain.push("areverse".to_string());
+    }
+    if chain.is_empty() {
+        None
+    } else {
+        Some(chain.join(","))
+    }
+}
+
 pub async fn process_audio<F>(
     inputs: &[PathBuf],
     output_path: &Path,
@@ -404,11 +545,9 @@ where
 
     if opts.operation == "extract" {
         args.push("-vn".into());
-    } else if opts.operation == "volume" {
-        let vol = opts.volume_factor.unwrap_or(1.0).clamp(0.1, 5.0);
-        args.extend(["-af".into(), format!("volume={vol:.2}")]);
-    } else if opts.operation == "normalize" {
-        args.extend(["-af".into(), "loudnorm=I=-16:TP=-1.5:LRA=11".into()]);
+    }
+    if let Some(af) = build_audio_filters(opts) {
+        args.extend(["-af".into(), af]);
     }
 
     if let Some(kbps) = opts.bitrate_kbps {
@@ -429,7 +568,7 @@ where
     Ok(std::fs::metadata(output_path)?.len())
 }
 
-/// Builds fast video compression/resize FFmpeg arguments using either GPU acceleration or multithreaded x264/VP9.
+/// Builds fast video compression/resize FFmpeg arguments using GPU acceleration (NVENC/AMF/QSV) or multithreaded CPU.
 pub fn build_compress_args(
     input: &Path,
     output_path: &Path,
@@ -438,6 +577,21 @@ pub fn build_compress_args(
     copy_audio: bool,
 ) -> Vec<String> {
     let mut args = Vec::new();
+    let ext = output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+
+    // Only use -hwaccel auto with NVENC/QSV (D3D9 hwaccel breaks AMD AMF initialization).
+    if ext != "webm" {
+        if let Some(enc) = hw_encoder {
+            if enc.ends_with("_nvenc") || enc.ends_with("_qsv") {
+                args.extend(["-hwaccel".into(), "auto".into()]);
+            }
+        }
+    }
+
     if let Some(start) = opts.start_sec.filter(|s| *s > 0.0) {
         args.extend(["-ss".into(), format!("{start:.3}")]);
     }
@@ -454,11 +608,6 @@ pub fn build_compress_args(
         }
         None => "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string(),
     };
-    let ext = output_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("mp4")
-        .to_ascii_lowercase();
 
     if ext == "webm" {
         args.extend([
@@ -484,7 +633,11 @@ pub fn build_compress_args(
     }
 
     let speed = opts.speed_preset.as_deref().unwrap_or("auto");
-    let use_hw = if speed == "auto" { hw_encoder } else { None };
+    let use_hw = if opts.hw_mode.as_deref() == Some("cpu") {
+        None
+    } else {
+        hw_encoder
+    };
 
     args.extend(["-vf".into(), format!("{scale_filter},format=yuv420p")]);
     match use_hw {
@@ -502,6 +655,22 @@ pub fn build_compress_args(
                 "0".into(),
             ]);
         }
+        Some("hevc_nvenc") => {
+            args.extend([
+                "-c:v".into(),
+                "hevc_nvenc".into(),
+                "-preset".into(),
+                "p3".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                crf.to_string(),
+                "-b:v".into(),
+                "0".into(),
+                "-tag:v".into(),
+                "hvc1".into(),
+            ]);
+        }
         Some("h264_amf") => {
             args.extend([
                 "-c:v".into(),
@@ -516,6 +685,22 @@ pub fn build_compress_args(
                 crf.to_string(),
             ]);
         }
+        Some("hevc_amf") => {
+            args.extend([
+                "-c:v".into(),
+                "hevc_amf".into(),
+                "-quality".into(),
+                "speed".into(),
+                "-rc".into(),
+                "cqp".into(),
+                "-qp_i".into(),
+                crf.to_string(),
+                "-qp_p".into(),
+                crf.to_string(),
+                "-tag:v".into(),
+                "hvc1".into(),
+            ]);
+        }
         Some("h264_qsv") => {
             args.extend([
                 "-c:v".into(),
@@ -526,17 +711,32 @@ pub fn build_compress_args(
                 crf.to_string(),
             ]);
         }
+        Some("hevc_qsv") => {
+            args.extend([
+                "-c:v".into(),
+                "hevc_qsv".into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-global_quality".into(),
+                crf.to_string(),
+            ]);
+        }
         _ => {
-            let x264_preset = match speed {
+            let want_hevc = opts
+                .codec
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("hevc"))
+                .unwrap_or(false);
+            let preset = match speed {
                 "ultrafast" => "ultrafast",
                 "balanced" => "fast",
                 _ => "veryfast",
             };
             args.extend([
                 "-c:v".into(),
-                "libx264".into(),
+                if want_hevc { "libx265" } else { "libx264" }.into(),
                 "-preset".into(),
-                x264_preset.into(),
+                preset.into(),
                 "-crf".into(),
                 crf.to_string(),
                 "-threads".into(),
@@ -568,7 +768,7 @@ pub async fn process_video<F>(
 where
     F: FnMut(u8, String),
 {
-    on_progress(2, "Analyse vidéo & sélection moteur rapide...".into());
+    on_progress(2, "Analyse vidéo & sélection accélération GPU...".into());
     let ffmpeg = resolve_ffmpeg(settings)?;
     let info = probe_media(input, settings).await.ok();
     let duration = info.as_ref().map(|m| m.duration_sec).unwrap_or(0.0);
@@ -674,18 +874,18 @@ where
         return Ok(vec![output_path.to_string_lossy().to_string()]);
     }
 
-    if opts.operation == "compress" {
-        let hw = if opts.speed_preset.as_deref().unwrap_or("auto") == "auto" {
-            detect_hw_h264_encoder(&ffmpeg).await
-        } else {
-            None
-        };
-        let label = match hw {
-            Some(enc) => format!("Compression GPU ({enc})"),
-            None => "Compression H.264 rapide".into(),
+    if opts.operation == "compress" || opts.operation == "resize" {
+        let caps = probe_gpu_capabilities(settings).await;
+        let codec = opts.codec.as_deref().unwrap_or("h264");
+        let hw_mode = opts.hw_mode.as_deref().unwrap_or("auto");
+        let hw = pick_hw_encoder(&caps, codec, hw_mode);
+
+        let label = match hw.as_deref() {
+            Some(enc) => format!("Accélération GPU ({enc})"),
+            None => "Encodage CPU rapide".into(),
         };
         on_progress(5, format!("{label} — démarrage..."));
-        let primary_args = build_compress_args(input, output_path, opts, hw, copy_audio);
+        let primary_args = build_compress_args(input, output_path, opts, hw.as_deref(), copy_audio);
         let res = run_ffmpeg_with_progress(
             &ffmpeg,
             primary_args,
@@ -699,14 +899,13 @@ where
             if matches!(err, AppError::Cancelled) || hw.is_none() {
                 return Err(err);
             }
-            // Fallback cleanly to multithreaded CPU x264 if GPU driver rejected input stream
             on_progress(6, "Bascule automatique vers libx264 rapide (CPU)...".into());
             let cpu_args = build_compress_args(input, output_path, opts, None, false);
             run_ffmpeg_with_progress(
                 &ffmpeg,
                 cpu_args,
                 duration,
-                "Compression H.264 CPU",
+                "Encodage CPU",
                 cancel,
                 on_progress,
             )
@@ -728,21 +927,12 @@ where
         "extract_audio" => {
             args.push("-vn".into());
         }
-        "resize" => {
-            let h = opts.target_height.unwrap_or(720).clamp(144, 2160);
+        "trim" if opts.fast_trim.unwrap_or(true) => {
             args.extend([
-                "-vf".into(),
-                format!("scale=-2:{h}:flags=fast_bilinear,format=yuv420p"),
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "veryfast".into(),
-                "-crf".into(),
-                "23".into(),
-                "-threads".into(),
-                "0".into(),
-                "-c:a".into(),
-                if copy_audio { "copy" } else { "aac" }.into(),
+                "-c".into(),
+                "copy".into(),
+                "-avoid_negative_ts".into(),
+                "make_zero".into(),
             ]);
         }
         _ => {
@@ -769,12 +959,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compress_args_use_fast_presets_gpu_or_veryfast_and_webm_vp9() {
+    fn compress_args_use_fast_presets_gpu_hwaccel_hevc_and_webm_vp9() {
         let opts = VideoOptions {
             operation: "compress".into(),
             output_format: "mp4".into(),
             crf: Some(26),
+            codec: Some("h264".into()),
+            hw_mode: Some("auto".into()),
             speed_preset: Some("auto".into()),
+            fast_trim: None,
             start_sec: None,
             duration_sec: None,
             target_height: None,
@@ -792,10 +985,21 @@ mod tests {
             Path::new("in.mp4"),
             Path::new("out.mp4"),
             &opts,
-            Some("h264_nvenc"),
+            Some("hevc_nvenc"),
             true,
         );
-        assert!(gpu_args.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(gpu_args.windows(2).any(|w| w == ["-hwaccel", "auto"]));
+        assert!(gpu_args.windows(2).any(|w| w == ["-c:v", "hevc_nvenc"]));
+
+        let amf_args = build_compress_args(
+            Path::new("in.mp4"),
+            Path::new("out.mp4"),
+            &opts,
+            Some("h264_amf"),
+            true,
+        );
+        assert!(!amf_args.iter().any(|a| a == "-hwaccel"));
+        assert!(amf_args.windows(2).any(|w| w == ["-c:v", "h264_amf"]));
 
         let webm_args = build_compress_args(
             Path::new("in.mp4"),
@@ -818,5 +1022,20 @@ mod tests {
             true,
         );
         assert!(scaled_args.iter().any(|a| a.contains("scale=-2:720")));
+
+        let af = build_audio_filters(&AudioOptions {
+            operation: "effects".into(),
+            output_format: "mp3".into(),
+            bitrate_kbps: Some(192),
+            start_sec: None,
+            duration_sec: None,
+            volume_factor: Some(1.4),
+            speed_factor: Some(1.25),
+            reverse: Some(true),
+        })
+        .unwrap();
+        assert!(af.contains("volume=1.40"));
+        assert!(af.contains("atempo=1.25"));
+        assert!(af.contains("areverse"));
     }
 }

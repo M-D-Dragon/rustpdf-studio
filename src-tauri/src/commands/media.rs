@@ -1,7 +1,8 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::media::{
-    probe_media, process_audio, process_video, AudioOptions, MediaInfo, VideoOptions,
+    probe_gpu_capabilities, probe_media, process_audio, process_video, AudioOptions,
+    GpuMediaCapabilities, MediaInfo, VideoOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -12,6 +13,12 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+
+#[tauri::command]
+pub async fn media_gpu_info(state: State<'_, AppState>) -> AppResult<GpuMediaCapabilities> {
+    let settings = state.current_settings();
+    Ok(probe_gpu_capabilities(&settings).await)
+}
 
 #[tauri::command]
 pub async fn media_probe(input: String, state: State<'_, AppState>) -> AppResult<MediaInfo> {
@@ -26,6 +33,7 @@ pub async fn audio_process(
     inputs: Vec<String>,
     output_path: Option<String>,
     replace_original: Option<bool>,
+    tool_id: Option<String>,
     options: AudioOptions,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -68,9 +76,10 @@ pub async fn audio_process(
         .map(|s| s.path().to_path_buf())
         .unwrap_or_else(|| final_out.clone());
 
+    let tracked_tool = tool_id.unwrap_or_else(|| "media.audio".into());
     let (job, token) = state
         .jobs
-        .register_job("media.audio", "Traitement Audio FFmpeg");
+        .register_job(&tracked_tool, "Traitement Audio FFmpeg");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
 
@@ -138,7 +147,7 @@ pub async fn audio_process(
                 .to_string();
             let _ = state
                 .db
-                .record_recent_file(&name, &out_str, "media.audio", final_bytes);
+                .record_recent_file(&name, &out_str, &tracked_tool, final_bytes);
             Ok(out_str)
         }
         Err(err) => {
@@ -176,6 +185,7 @@ pub async fn video_process(
     input: String,
     output_path: Option<String>,
     replace_original: Option<bool>,
+    tool_id: Option<String>,
     options: VideoOptions,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -214,9 +224,10 @@ pub async fn video_process(
         .map(|s| s.path().to_path_buf())
         .unwrap_or_else(|| final_out.clone());
 
+    let tracked_tool = tool_id.unwrap_or_else(|| "media.video".into());
     let (job, token) = state
         .jobs
-        .register_job("media.video", "Traitement Vidéo FFmpeg");
+        .register_job(&tracked_tool, "Traitement Vidéo FFmpeg");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
 
@@ -282,7 +293,7 @@ pub async fn video_process(
                     .and_then(|s| s.to_str())
                     .unwrap_or("video")
                     .to_string();
-                let _ = state.db.record_recent_file(&name, first, "media.video", sz);
+                let _ = state.db.record_recent_file(&name, first, &tracked_tool, sz);
             }
             Ok(files)
         }
@@ -367,6 +378,7 @@ pub async fn video_process_batch(
     tasks: Vec<VideoBatchTask>,
     output_dir: Option<String>,
     parallelism: Option<usize>,
+    tool_id: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<VideoBatchReport> {
@@ -444,8 +456,9 @@ pub async fn video_process_batch(
 
     let total = prepared.len();
     let workers = parallelism.unwrap_or(2).clamp(1, 4).min(total);
+    let tracked_tool = tool_id.unwrap_or_else(|| "media.video".into());
     let (job, token) = state.jobs.register_job(
-        "media.video",
+        &tracked_tool,
         &format!("Studio Vidéo parallèle ({total} vidéo(s), {workers} simultanée(s))"),
     );
     let jobs = state.jobs.clone();
@@ -664,7 +677,7 @@ pub async fn video_process_batch(
                 .to_string();
             let _ = state
                 .db
-                .record_recent_file(&name, first, "media.video", it.output_bytes);
+                .record_recent_file(&name, first, &tracked_tool, it.output_bytes);
         }
     }
 

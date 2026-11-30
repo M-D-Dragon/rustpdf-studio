@@ -369,6 +369,24 @@
             : `Métadonnées mises à jour → ${r.outputPath}`;
           break;
         }
+        case 'pdf.export_text': {
+          const ext = textExportFormat === 'html' ? 'html' : textExportFormat === 'md' ? 'md' : 'txt';
+          const out = await pickOutputFile(`extraction.${ext}`, ext);
+          if (!out) break;
+          const res = await api.pdfExportText(files[0], out, textExportFormat, pageSpec);
+          lastOutputPath = res.outputPath;
+          resultText = `Texte exporté (${res.outputBytes} octets) → ${res.outputPath}`;
+          previewText = res.preview;
+          break;
+        }
+        case 'pdf.extract_images': {
+          const dir = await pickOutputDir();
+          if (!dir) break;
+          const list = await api.pdfExtractImages(files[0], dir);
+          lastOutputPath = list[0] ?? dir;
+          resultText = `${list.length} image(s) embarquée(s) extraite(s) vers ${dir}`;
+          break;
+        }
         case 'pdf.security': {
           const useReplace = replaceOriginal && canReplaceInPlace;
           if (secMode === 'protect') {
@@ -468,39 +486,14 @@
     }
   }
 
-  async function runTextExport() {
-    if (!files.length) return;
-    const ext = textExportFormat === 'html' ? 'html' : textExportFormat === 'md' ? 'md' : 'txt';
-    const out = await pickOutputFile(`extraction.${ext}`, ext);
-    if (!out) return;
-    busy = true;
-    try {
-      const res = await api.pdfExportText(files[0], out, textExportFormat, pageSpec);
-      resultText = `Texte exporté (${res.outputBytes} octets) → ${res.outputPath}`;
-      previewText = res.preview;
-      appStore.notify('success', 'Extraction réussie');
-    } catch (err) {
-      appStore.notify('error', 'Extraction échouée', formatBackendError(err));
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function runExtractImages() {
-    if (!files.length) return;
-    const dir = await pickOutputDir();
-    if (!dir) return;
-    busy = true;
-    try {
-      const list = await api.pdfExtractImages(files[0], dir);
-      resultText = `${list.length} image(s) embarquée(s) extraite(s) vers ${dir}`;
-      appStore.notify('success', 'Images extraites', resultText);
-    } catch (err) {
-      appStore.notify('error', 'Extraction images échouée', formatBackendError(err));
-    } finally {
-      busy = false;
-    }
-  }
+  $effect(() => {
+    void tool?.id;
+    files = [];
+    resultText = null;
+    lastOutputPath = null;
+    previewText = null;
+    inspection = null;
+  });
 </script>
 
 {#if tool}
@@ -672,22 +665,21 @@
             <input type="checkbox" bind:checked={stripMeta} />
             <span>Purger toutes les métadonnées (Info + XMP)</span>
           </label>
-          <div class="field">
-            <span>Export texte (TXT / Markdown / HTML)</span>
-            <div class="inline-row">
-              <select class="select" bind:value={textExportFormat}>
-                <option value="md">Markdown (.md)</option>
-                <option value="txt">Texte brut (.txt)</option>
-                <option value="html">HTML (.html)</option>
-              </select>
-              <button type="button" class="btn btn-secondary" disabled={busy || !files.length} onclick={runTextExport}>
-                Exporter texte
-              </button>
-              <button type="button" class="btn btn-secondary" disabled={busy || !files.length} onclick={runExtractImages}>
-                Extraire images
-              </button>
-            </div>
-          </div>
+        </div>
+      {:else if tool.id === 'pdf.export_text'}
+        <div class="opt-grid">
+          <label class="field">
+            <span>Format d’export</span>
+            <select class="select" bind:value={textExportFormat}>
+              <option value="md">Markdown (.md)</option>
+              <option value="txt">Texte brut (.txt)</option>
+              <option value="html">HTML (.html)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Pages (all ou 1-3, 5)</span>
+            <input class="input" type="text" bind:value={pageSpec} />
+          </label>
         </div>
       {:else if tool.id === 'pdf.security'}
         <div class="opt-grid">
@@ -830,6 +822,9 @@
       <ActiveJobProgress toolId={tool.id} />
 
       <div class="wb-actions">
+        <button type="button" class="btn btn-secondary" onclick={() => appStore.closeTool()}>
+          Annuler
+        </button>
         <button type="button" class="btn btn-primary" disabled={busy || !files.length} onclick={runTool}>
           <Play size={15} /> {busy ? 'Traitement en cours...' : 'Valider et exécuter'}
         </button>
@@ -931,12 +926,6 @@
     color: var(--text-primary);
   }
 
-  .inline-row {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
   .pages-list {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
@@ -1000,6 +989,7 @@
   .wb-actions {
     display: flex;
     justify-content: flex-end;
+    gap: 10px;
   }
 
   .result-banner {

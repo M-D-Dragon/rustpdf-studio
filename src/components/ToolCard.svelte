@@ -13,18 +13,20 @@
 
   const categoryLabels: Record<string, string> = {
     pdf: 'PDF',
+    video: 'Vidéo',
+    audio: 'Audio',
     image: 'Image',
-    media: 'Audio & Vidéo',
     office: 'Office',
     latex: 'LaTeX',
-    batch: 'Traitement par lots',
+    batch: 'Lots',
     projects: 'Projets',
   };
 
   const categoryColors: Record<string, string> = {
     pdf: '#e85d3f',
+    video: '#8b5cf6',
+    audio: '#ec4899',
     image: '#38bdf8',
-    media: '#a855f7',
     office: '#22c55e',
     latex: '#f59e0b',
     batch: '#06b6d4',
@@ -33,16 +35,12 @@
 
   let accent = $derived(categoryColors[tool.category] ?? 'var(--accent)');
 
-  function statusLabel(state: ToolModuleDescriptor['availability']) {
-    if (state === 'ready') return 'Prêt';
-    if (state === 'missing_dependency') return 'Moteur requis';
-    return 'Planifié';
-  }
-
-  function statusClass(state: ToolModuleDescriptor['availability']) {
-    if (state === 'ready') return 'badge-ready';
-    if (state === 'missing_dependency') return 'badge-missing';
-    return 'badge-planned';
+  function engineText(t: ToolModuleDescriptor) {
+    if (t.availability === 'missing_dependency') return 'Moteur requis';
+    if (t.availability === 'planned') return 'Planifié';
+    if (t.id.startsWith('video.') && t.dependencies[0]?.includes('GPU')) return 'Local · GPU / FFmpeg';
+    if (t.id.startsWith('video.') || t.id.startsWith('audio.')) return 'Local · FFmpeg';
+    return 'Local · Prêt';
   }
 </script>
 
@@ -54,30 +52,24 @@
 >
   <div class="tool-card-top">
     <div class="tool-icon">
-      <LucideIcon name={tool.icon} size={19} />
+      <LucideIcon name={tool.icon} size={20} />
     </div>
-    <div class="tool-meta-right">
-      <span class="badge {statusClass(tool.availability)}">
-        {statusLabel(tool.availability)}
-      </span>
-    </div>
+    <span class="tool-arrow" aria-hidden="true">
+      <ArrowUpRight size={15} />
+    </span>
   </div>
 
   <div class="tool-body">
-    <div class="tool-title-row">
-      <h3 class="tool-name">{tool.name}</h3>
-      <span class="tool-arrow" aria-hidden="true">
-        <ArrowUpRight size={15} />
-      </span>
-    </div>
+    <h3 class="tool-name">{tool.name}</h3>
     <p class="tool-desc">{tool.description}</p>
   </div>
 
   <div class="tool-footer">
+    <span class="status-inline {tool.availability === 'ready' ? 'is-ready' : 'is-warn'}">
+      <span class="dot"></span>
+      {engineText(tool)}
+    </span>
     <span class="tool-cat">{categoryLabels[tool.category] ?? tool.category}</span>
-    {#if tool.loaded}
-      <span class="loaded-dot" title="Module chargé en mémoire">Actif</span>
-    {/if}
   </div>
 </button>
 
@@ -89,8 +81,8 @@
     justify-content: space-between;
     text-align: left;
     gap: 14px;
-    padding: 16px;
-    border-radius: var(--radius-md);
+    padding: 18px;
+    border-radius: var(--radius-lg);
     background: var(--bg-card);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-card);
@@ -99,56 +91,26 @@
     overflow: hidden;
   }
 
-  .tool-card::before {
-    content: '';
-    position: absolute;
-    inset: 0 0 auto 0;
-    height: 2px;
-    background: var(--card-accent);
-    opacity: 0.45;
-    transition: opacity var(--transition-fast);
-  }
-
   .tool-card:hover {
     transform: translateY(-2px);
     background: var(--bg-card-hover);
-    border-color: var(--border-strong);
-  }
-
-  .tool-card:hover::before {
-    opacity: 1;
+    border-color: color-mix(in srgb, var(--card-accent) 45%, var(--border-strong));
   }
 
   .tool-card-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
   }
 
   .tool-icon {
-    width: 38px;
-    height: 38px;
+    width: 42px;
+    height: 42px;
     display: grid;
     place-items: center;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--card-accent) 14%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--card-accent) 16%, transparent);
     color: var(--card-accent);
-    border: 1px solid color-mix(in srgb, var(--card-accent) 26%, transparent);
-  }
-
-  .tool-title-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 6px;
-  }
-
-  .tool-name {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--text-primary);
   }
 
   .tool-arrow {
@@ -161,7 +123,19 @@
   .tool-card:hover .tool-arrow {
     opacity: 1;
     transform: translate(0, 0);
-    color: var(--card-accent);
+    color: var(--text-primary);
+  }
+
+  .tool-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .tool-name {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
   }
 
   .tool-desc {
@@ -175,16 +149,41 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-top: 10px;
-    border-top: 1px solid var(--border-subtle);
-    font-size: 11px;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    gap: 8px;
+    padding-top: 4px;
   }
 
-  .loaded-dot {
-    color: var(--success);
+  .status-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .status-inline .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+  }
+
+  .status-inline.is-ready {
+    color: var(--text-secondary);
+  }
+  .status-inline.is-ready .dot {
+    background: var(--success);
+  }
+
+  .status-inline.is-warn {
+    color: var(--warning);
+  }
+  .status-inline.is-warn .dot {
+    background: var(--warning);
+  }
+
+  .tool-cat {
+    font-size: 11px;
     font-weight: 600;
+    color: var(--text-muted);
   }
 </style>
