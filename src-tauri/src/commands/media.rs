@@ -1,12 +1,12 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::media::{
-    probe_gpu_capabilities, probe_media, process_audio, process_video, AudioOptions,
-    GpuMediaCapabilities, MediaInfo, VideoOptions,
+    preview_video_compress, probe_gpu_capabilities, probe_media, process_audio, process_video,
+    AudioOptions, GpuMediaCapabilities, MediaInfo, VideoCompressSampleResult, VideoOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
-use crate::storage::{sibling_output_path, StagingFile};
+use crate::storage::{clean_display_path, sibling_output_path, StagingFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,6 +26,18 @@ pub async fn media_probe(input: String, state: State<'_, AppState>) -> AppResult
     // Media files are streamed by FFmpeg, so no artificial file-size limit applies.
     let valid = PathValidator::validate_existing_file(&input, 0)?;
     probe_media(&valid, &settings).await
+}
+
+#[tauri::command]
+pub async fn video_preview_compress(
+    input: String,
+    options: VideoOptions,
+    state: State<'_, AppState>,
+) -> AppResult<VideoCompressSampleResult> {
+    let settings = state.current_settings();
+    let valid = PathValidator::validate_existing_file(&input, 0)?;
+    PathValidator::check_extension(&valid, &["mp4", "mkv", "mov", "webm", "avi", "m4v", "gif"])?;
+    preview_video_compress(&valid, &options, &settings).await
 }
 
 #[tauri::command]
@@ -128,7 +140,7 @@ pub async fn audio_process(
             } else {
                 bytes
             };
-            let out_str = final_out.to_string_lossy().to_string();
+            let out_str = clean_display_path(&final_out);
             jobs.update_progress(
                 Some(&app),
                 &job.id,
@@ -272,8 +284,37 @@ pub async fn video_process(
     match res {
         Ok(mut files) => {
             if let Some(st) = staging {
+                if options.operation == "compress" && options.skip_if_larger.unwrap_or(true) {
+                    let old_bytes = std::fs::metadata(&in_path).map(|m| m.len()).unwrap_or(0);
+                    let new_bytes = std::fs::metadata(st.path()).map(|m| m.len()).unwrap_or(0);
+                    if old_bytes > 0 && new_bytes >= old_bytes {
+                        let old_mb = old_bytes as f64 / (1024.0 * 1024.0);
+                        let new_mb = new_bytes as f64 / (1024.0 * 1024.0);
+                        let msg = format!(
+                            "Compression annulée : le fichier généré ({new_mb:.1} Mo) dépasse l'original ({old_mb:.1} Mo). L'original a été conservé intact — augmentez le CRF (28–34)."
+                        );
+                        drop(st);
+                        jobs.update_progress(
+                            Some(&app),
+                            &job.id,
+                            JobUpdate {
+                                status: JobStatus::Failed,
+                                progress: 100,
+                                message: "Original conservé (sortie plus lourde)".into(),
+                                output_path: None,
+                                error_message: Some(msg.clone()),
+                            },
+                        );
+                        return Err(AppError::Processing(msg));
+                    }
+                }
                 let _ = st.commit_and_replace(&in_path, &final_out, true)?;
-                files = vec![final_out.to_string_lossy().to_string()];
+                files = vec![clean_display_path(&final_out)];
+            } else {
+                files = files
+                    .into_iter()
+                    .map(|p| clean_display_path(Path::new(&p)))
+                    .collect();
             }
             jobs.update_progress(
                 Some(&app),
@@ -589,16 +630,43 @@ pub async fn video_process_batch(
             match res {
                 Ok(mut out_files) => {
                     let out_bytes = if let Some(st) = staging {
+                        if task.options.operation == "compress"
+                            && task.options.skip_if_larger.unwrap_or(true)
+                        {
+                            let new_bytes =
+                                std::fs::metadata(st.path()).map(|m| m.len()).unwrap_or(0);
+                            if task.in_bytes > 0 && new_bytes >= task.in_bytes {
+                                drop(st);
+                                if let Ok(mut slots) = slots_c.lock() {
+                                    slots[task.idx] = 100;
+                                }
+                                let old_mb = task.in_bytes as f64 / (1024.0 * 1024.0);
+                                let new_mb = new_bytes as f64 / (1024.0 * 1024.0);
+                                return (
+                                    task.idx,
+                                    VideoBatchItemResult {
+                                        input_path: clean_display_path(&task.in_path),
+                                        output_paths: vec![],
+                                        input_bytes: task.in_bytes,
+                                        output_bytes: 0,
+                                        success: false,
+                                        error: Some(format!(
+                                            "Original conservé ({old_mb:.1} Mo) : la sortie aurait fait {new_mb:.1} Mo"
+                                        )),
+                                    },
+                                );
+                            }
+                        }
                         match st.commit_and_replace(&task.in_path, &task.final_out, true) {
                             Ok(b) => {
-                                out_files = vec![task.final_out.to_string_lossy().to_string()];
+                                out_files = vec![clean_display_path(&task.final_out)];
                                 b
                             }
                             Err(e) => {
                                 return (
                                     task.idx,
                                     VideoBatchItemResult {
-                                        input_path: task.in_path.to_string_lossy().to_string(),
+                                        input_path: clean_display_path(&task.in_path),
                                         output_paths: vec![],
                                         input_bytes: task.in_bytes,
                                         output_bytes: 0,
@@ -609,6 +677,10 @@ pub async fn video_process_batch(
                             }
                         }
                     } else {
+                        out_files = out_files
+                            .into_iter()
+                            .map(|p| clean_display_path(Path::new(&p)))
+                            .collect();
                         out_files
                             .iter()
                             .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
@@ -621,7 +693,7 @@ pub async fn video_process_batch(
                     (
                         task.idx,
                         VideoBatchItemResult {
-                            input_path: task.in_path.to_string_lossy().to_string(),
+                            input_path: clean_display_path(&task.in_path),
                             output_paths: out_files,
                             input_bytes: task.in_bytes,
                             output_bytes: out_bytes,

@@ -262,6 +262,12 @@ pub fn sibling_output_path(original_input: &Path, new_ext: &str) -> AppResult<Pa
     Ok(parent.join(format!("{stem}.{clean_ext}")))
 }
 
+/// Strips Windows `\\?\` extended-length path prefix for clean user-facing display.
+pub fn clean_display_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

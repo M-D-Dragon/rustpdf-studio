@@ -58,6 +58,14 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.7.1 — Anti-Alourdissement Vidéo, Test Réel 3s & Finition UI *(Accompli)*
+- **Suppression du gonflement vidéo & zéro agrandissement involontaire** : lors d'une compression (`720p max`), une source plus petite (ex. `360p`) reste à sa résolution d'origine sans agrandissement, le CQ NVENC/AMF est calibré et un plafond `-maxrate` / `-bufsize` proportionnel au débit d'origine empêche la génération de fichiers plus lourds que l'original.
+- **Protection remplacement & alerte d'alourdissement** : sécurité anti-alourdissement activée par défaut lorsque « Remplacer l'original » est coché (l'original est conservé intact si la sortie dépasse sa taille), et bannière de résultat avertissant explicitement si un fichier a grossi (`+X%`) ou rétréci (`-X%`).
+- **Détail de rendu réel & Test 3 secondes (`video_preview_compress`)** : remplacement de l'estimation floue par l'affichage du débit source, du plafond bitrate FFmpeg et d'un bouton **« Tester un extrait réel (3s) »** mesurant le poids, la résolution et l'encodeur exacts sur 3 secondes avant validation.
+- **Corrections visuelles & chemins Windows** : alignement propre des grilles `.opt-grid` (`align-items: end`), libellés `<select>` raccourcis sans troncature et suppression du préfixe `\\?\` (`clean_display_path`) dans les chemins affichés.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

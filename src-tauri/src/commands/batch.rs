@@ -5,7 +5,7 @@ use crate::modules::media::{process_audio, process_video, AudioOptions, VideoOpt
 use crate::modules::pdf::ops::compress_pdf;
 use crate::security::PathValidator;
 use crate::services::AppState;
-use crate::storage::{sibling_output_path, StagingFile};
+use crate::storage::{clean_display_path, sibling_output_path, StagingFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
@@ -261,6 +261,7 @@ pub async fn batch_run(
                     duration_sec: None,
                     target_height: options.target_height,
                     fps: None,
+                    skip_if_larger: Some(true),
                 };
                 let app_c = app.clone();
                 let jid = job.id.clone();
@@ -318,6 +319,24 @@ pub async fn batch_run(
 
         match item_res {
             Ok(bytes) => {
+                if replace_original && mode == "video_compress" && in_bytes > 0 && bytes >= in_bytes
+                {
+                    drop(staging);
+                    failed += 1;
+                    let old_mb = in_bytes as f64 / (1024.0 * 1024.0);
+                    let new_mb = bytes as f64 / (1024.0 * 1024.0);
+                    items.push(BatchItemResult {
+                        input_path: clean_display_path(in_path),
+                        output_path: None,
+                        input_bytes: in_bytes,
+                        output_bytes: 0,
+                        success: false,
+                        error: Some(format!(
+                            "Original conservé ({old_mb:.1} Mo) : la sortie aurait fait {new_mb:.1} Mo"
+                        )),
+                    });
+                    continue;
+                }
                 let final_bytes = if let Some(st) = staging {
                     st.commit_and_replace(in_path, &final_out, true)?
                 } else {
@@ -325,7 +344,7 @@ pub async fn batch_run(
                 };
                 succeeded += 1;
                 total_out = total_out.saturating_add(final_bytes);
-                let out_str = final_out.to_string_lossy().to_string();
+                let out_str = clean_display_path(&final_out);
                 let out_name = final_out
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -336,7 +355,7 @@ pub async fn batch_run(
                         .db
                         .record_recent_file(&out_name, &out_str, "batch.queue", final_bytes);
                 items.push(BatchItemResult {
-                    input_path: in_path.to_string_lossy().to_string(),
+                    input_path: clean_display_path(in_path),
                     output_path: Some(out_str),
                     input_bytes: in_bytes,
                     output_bytes: final_bytes,
@@ -350,7 +369,7 @@ pub async fn batch_run(
                 }
                 failed += 1;
                 items.push(BatchItemResult {
-                    input_path: in_path.to_string_lossy().to_string(),
+                    input_path: clean_display_path(in_path),
                     output_path: None,
                     input_bytes: in_bytes,
                     output_bytes: 0,

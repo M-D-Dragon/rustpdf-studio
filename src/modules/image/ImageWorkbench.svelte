@@ -422,7 +422,12 @@
     border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent);
   }
   .wb-card { padding: 20px; display: flex; flex-direction: column; gap: 16px; }
-  .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+    gap: 14px;
+    align-items: end;
+  }
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
   .checks-row { display: flex; gap: 18px; flex-wrap: wrap; }
   .check { display: flex; align-items: center; gap: 7px; font-size: 13px; }

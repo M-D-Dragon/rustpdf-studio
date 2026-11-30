@@ -277,7 +277,12 @@
     display: flex; align-items: center; gap: 12px; padding: 12px 16px; font-size: 13px; color: var(--warning);
   }
   .wb-card { padding: 20px; display: flex; flex-direction: column; gap: 16px; }
-  .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 14px;
+    align-items: end;
+  }
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
   .wb-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .result-banner {

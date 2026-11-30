@@ -83,6 +83,7 @@ pub fn run() {
             commands::projects::project_export_asset,
             commands::media::media_gpu_info,
             commands::media::media_probe,
+            commands::media::video_preview_compress,
             commands::media::audio_process,
             commands::media::video_process,
             commands::media::video_process_batch,

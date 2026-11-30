@@ -334,6 +334,19 @@ export interface VideoOptions {
   durationSec?: number | null;
   targetHeight?: number | null;
   fps?: number | null;
+  skipIfLarger?: boolean | null;
+}
+
+export interface VideoCompressSampleResult {
+  sampleDurationSec: number;
+  sampleSourceBytes: number;
+  sampleOutputBytes: number;
+  deltaPercent: number;
+  estimatedFinalBytes: number;
+  targetWidth: number | null;
+  targetHeight: number | null;
+  encoderUsed: string;
+  warningMessage: string | null;
 }
 
 export interface VideoBatchTask {
@@ -658,6 +671,8 @@ export const api = {
   // Phase 5: Audio & Video
   mediaGpuInfo: () => invoke<GpuMediaCapabilities>('media_gpu_info'),
   mediaProbe: (input: string) => invoke<MediaInfo>('media_probe', { input }),
+  videoPreviewCompress: (input: string, options: VideoOptions) =>
+    invoke<VideoCompressSampleResult>('video_preview_compress', { input, options }),
   audioProcess: (
     inputs: string[],
     outputPath: string | null,

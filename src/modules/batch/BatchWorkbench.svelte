@@ -163,36 +163,36 @@
           <label class="field">
             <span>Codec & GPU</span>
             <select class="select" bind:value={codec}>
-              <option value="h264">H.264 (Universel · GPU/CPU)</option>
-              <option value="hevc">H.265 / HEVC (Compact · GPU)</option>
+              <option value="h264">H.264 (Universel)</option>
+              <option value="hevc">H.265 / HEVC (Compact)</option>
             </select>
           </label>
           <label class="field">
-            <span>Accélération matérielle</span>
+            <span>Accélération GPU</span>
             <select class="select" bind:value={hwMode}>
-              <option value="auto">Auto (Carte graphique si dispo)</option>
-              <option value="nvenc">Forcer NVIDIA (NVENC)</option>
-              <option value="amf">Forcer AMD Radeon (AMF)</option>
-              <option value="qsv">Forcer Intel (QuickSync)</option>
-              <option value="cpu">CPU libx264/265 uniquement</option>
+              <option value="auto">Auto (GPU si dispo)</option>
+              <option value="nvenc">NVIDIA NVENC</option>
+              <option value="amf">AMD Radeon AMF</option>
+              <option value="qsv">Intel QuickSync</option>
+              <option value="cpu">CPU multi-cœurs</option>
             </select>
           </label>
           <label class="field">
             <span>Vitesse CPU (repli)</span>
             <select class="select" bind:value={speedPreset}>
               <option value="auto">Veryfast (Rapide)</option>
-              <option value="ultrafast">Ultrafast (Max vitesse)</option>
+              <option value="ultrafast">Ultrafast (Max)</option>
               <option value="balanced">Fast (Équilibré)</option>
             </select>
           </label>
           <label class="field">
-            <span>Résolution cible</span>
+            <span>Résolution max</span>
             <select class="select" bind:value={targetHeight}>
               <option value={null}>Conserver l’origine</option>
-              <option value={1080}>1080p (Full HD)</option>
-              <option value={720}>720p (HD — plus léger & rapide)</option>
-              <option value={480}>480p (SD)</option>
-              <option value={360}>360p (Compact)</option>
+              <option value={1080}>Max 1080p Full HD</option>
+              <option value={720}>Max 720p HD</option>
+              <option value={480}>Max 480p SD</option>
+              <option value={360}>Max 360p Compact</option>
             </select>
           </label>
           <label class="field">
@@ -274,16 +274,20 @@
       </div>
 
       {#if report}
-        {@const pctSaved =
-          report.totalInputBytes > 0
-            ? Math.round(((report.totalInputBytes - report.totalOutputBytes) / report.totalInputBytes) * 100)
+        {@const pctDiff =
+          report.totalInputBytes > 0 && report.totalOutputBytes > 0
+            ? Math.round(((report.totalOutputBytes - report.totalInputBytes) / report.totalInputBytes) * 100)
             : 0}
-        <div class="result-banner">
-          <CheckCircle2 size={16} />
+        <div class="result-banner" class:warn={pctDiff > 0}>
+          {#if pctDiff > 0}
+            <AlertTriangle size={16} />
+          {:else}
+            <CheckCircle2 size={16} />
+          {/if}
           <div style="flex:1">
             <strong>{report.succeeded}/{report.totalFiles} fichier(s) traité(s)</strong>
             · {fmtBytes(report.totalInputBytes)} → {fmtBytes(report.totalOutputBytes)}
-            {#if pctSaved > 0}(gain total -{pctSaved}%){/if}
+            {#if pctDiff < 0}(gain total {pctDiff}%){:else if pctDiff > 0}(+{pctDiff}% — plus lourd !){/if}
           </div>
           {#if report.items.find((i) => i.outputPath)?.outputPath}
             <button
@@ -341,12 +345,22 @@
     border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent);
   }
   .wb-card { padding: 20px; display: flex; flex-direction: column; gap: 16px; }
-  .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+    gap: 14px;
+    align-items: end;
+  }
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
   .wb-actions { display: flex; justify-content: flex-end; }
   .result-banner {
     display: flex; align-items: center; gap: 10px; padding: 12px 14px;
     border-radius: var(--radius-sm); background: var(--success-soft); color: var(--success); font-size: 13px;
+  }
+  .result-banner.warn {
+    background: var(--warning-soft);
+    border: 1px solid var(--warning);
+    color: var(--warning);
   }
   .batch-items {
     list-style: none;

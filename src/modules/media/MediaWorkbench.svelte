@@ -9,6 +9,7 @@
     type MediaInfo,
     type VideoBatchReport,
     type VideoBatchTask,
+    type VideoCompressSampleResult,
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
@@ -23,6 +24,7 @@
     FolderOpen,
     CopyCheck,
     Cpu,
+    FlaskConical,
   } from 'lucide-svelte';
 
   interface PerVideoConfig {
@@ -45,11 +47,15 @@
   let files = $state<string[]>([]);
   let busy = $state(false);
   let resultText = $state<string | null>(null);
+  let resultIncreased = $state(false);
   let lastOutputPath = $state<string | null>(null);
   let mediaInfo = $state<MediaInfo | null>(null);
   let mediaInfoMap = $state<Record<string, MediaInfo>>({});
   let gpuCaps = $state<GpuMediaCapabilities | null>(null);
   let replaceOriginal = $state(false);
+  let skipIfLarger = $state(true);
+  let sampleLoading = $state(false);
+  let sampleResult = $state<VideoCompressSampleResult | null>(null);
 
   // Audio opts
   let audioOp = $state('convert');
@@ -136,11 +142,19 @@
     void tool?.id;
     files = [];
     resultText = null;
+    resultIncreased = false;
     lastOutputPath = null;
     mediaInfo = null;
     mediaInfoMap = {};
     perVideoConfig = {};
     batchReport = null;
+    sampleResult = null;
+  });
+
+  // Invalidate any 3s preview sample when compression settings change
+  $effect(() => {
+    void [files.length, videoFormat, codec, hwMode, compressHeight, crf];
+    sampleResult = null;
   });
 
   function fmtBytes(b: number): string {
@@ -247,21 +261,27 @@
     const vStream = info.streams.find((s) => s.codecType === 'video');
     const srcW = vStream?.width ?? 1920;
     const srcH = vStream?.height ?? 1080;
+    const srcKbps =
+      effDur > 0.5 && baseBytes > 0
+        ? Math.round((baseBytes * 8) / effDur / 1000)
+        : Math.round((info.bitRate || 0) / 1000);
 
     if (cfg.operation === 'frames') {
       const count = Math.max(1, Math.ceil(effDur * cfg.fps));
       return {
-        summary: `~${count} images PNG (${srcW}×${srcH} px à ${cfg.fps} FPS)`,
-        minBytes: count * 120_000,
-        maxBytes: count * 650_000,
+        headline: `~${count} PNG`,
+        summary: `${count} images extraites en ${srcW}×${srcH} px à ${cfg.fps} FPS.`,
+        note: null as string | null,
+        warn: false,
       };
     }
     if (cfg.operation === 'extract_audio') {
       const est = (effDur * 192 * 1000) / 8;
       return {
-        summary: `Piste audio MP3 (${effDur.toFixed(1)}s, 192 kbps)`,
-        minBytes: est * 0.85,
-        maxBytes: est * 1.15,
+        headline: `~${fmtBytes(est)}`,
+        summary: `Piste audio MP3 stéréo (${effDur.toFixed(1)}s à 192 kbps).`,
+        note: null as string | null,
+        warn: false,
       };
     }
     if (cfg.operation === 'gif') {
@@ -269,48 +289,77 @@
       const frames = Math.max(1, Math.ceil(effDur * cfg.fps));
       const est = frames * estW * cfg.targetHeight * 0.16;
       return {
-        summary: `GIF ${estW}×${cfg.targetHeight} px · ${cfg.fps} FPS (~${frames} frames)`,
-        minBytes: est * 0.55,
-        maxBytes: est * 1.45,
+        headline: `~${fmtBytes(est)}`,
+        summary: `GIF ${estW}×${cfg.targetHeight} px · ${cfg.fps} FPS (~${frames} images).`,
+        note: null as string | null,
+        warn: false,
       };
     }
     if (cfg.operation === 'compress') {
-      const factor = Math.pow(0.84, cfg.crf - 18) * (cfg.codec === 'hevc' ? 0.72 : 1.0);
-      const scaleArea =
-        cfg.compressHeight && srcH > 0
-          ? Math.min(1, (cfg.compressHeight * cfg.compressHeight) / (srcH * srcH))
-          : 1;
-      const est = Math.max(baseBytes * 0.05, baseBytes * factor * scaleArea);
-      const resLabel = cfg.compressHeight
-        ? `${Math.round((srcW * cfg.compressHeight) / Math.max(1, srcH))}×${cfg.compressHeight} px`
-        : `${srcW}×${srcH} px`;
+      const upscaleSkipped =
+        cfg.compressHeight !== null && srcH > 0 && srcH <= cfg.compressHeight;
+      const effH =
+        cfg.compressHeight && srcH > 0 ? Math.min(srcH, cfg.compressHeight) : srcH;
+      const effW = effH === srcH ? srcW : Math.round((srcW * effH) / Math.max(1, srcH));
+      const srcVideoKbps = Math.max(80, srcKbps - 128);
+      const capRatio = Math.min(0.9, Math.max(0.28, 1.02 - (cfg.crf - 16) * 0.032));
+      const videoKbpsCap = Math.max(140, Math.round(srcVideoKbps * capRatio));
+      const targetTotalKbps = videoKbpsCap + 128;
+      const targetCapBytes =
+        effDur > 0.5
+          ? Math.min(baseBytes * 0.96, (targetTotalKbps * 1000 * effDur) / 8)
+          : baseBytes * capRatio;
+      const savedPct =
+        baseBytes > 0
+          ? Math.max(0, Math.round(((baseBytes - targetCapBytes) / baseBytes) * 100))
+          : 0;
+      const resText = upscaleSkipped
+        ? `${srcW}×${srcH} px (origine conservée — déjà ≤ ${cfg.compressHeight}p)`
+        : `${effW}×${effH} px`;
+      const encoderTxt =
+        cfg.hwMode === 'cpu'
+          ? cfg.codec === 'hevc'
+            ? 'CPU libx265'
+            : 'CPU libx264'
+          : cfg.hwMode === 'auto'
+            ? (cfg.codec === 'hevc' ? gpuCaps?.hevcEncoder : gpuCaps?.h264Encoder) ??
+              'CPU rapide'
+            : `${cfg.codec.toUpperCase()} (${cfg.hwMode.toUpperCase()})`;
+      const lowBitrateSource = srcKbps > 0 && srcKbps < 650;
+      const note = lowBitrateSource
+        ? `Source déjà très compressée (${srcKbps} kbps). Plafond FFmpeg activé à ${videoKbpsCap} kbps (-${savedPct}% max) ; lancez un test réel 3s ci-dessous pour mesurer le résultat exact.`
+        : `Plafond vidéo ${videoKbpsCap} kbps (source ${srcKbps} kbps) · Aucun agrandissement appliqué.`;
       return {
-        summary: `${cfg.codec.toUpperCase()} CRF ${cfg.crf} · ${resLabel} · ${effDur.toFixed(1)}s`,
-        minBytes: est * 0.6,
-        maxBytes: Math.min(baseBytes, est * 1.45),
+        headline: `${fmtBytes(baseBytes)} → ≤ ${fmtBytes(targetCapBytes)} (-${savedPct}% max)`,
+        summary: `${encoderTxt} · CRF ${cfg.crf} · ${resText} · ${effDur.toFixed(0)}s`,
+        note,
+        warn: lowBitrateSource && cfg.crf < 26,
       };
     }
     if (cfg.operation === 'resize') {
       const estW = Math.round((srcW * cfg.targetHeight) / Math.max(1, srcH));
       const scaleArea = (cfg.targetHeight * cfg.targetHeight) / Math.max(1, srcH * srcH);
-      const est = baseBytes * Math.min(1, Math.max(0.18, scaleArea));
+      const est = baseBytes * Math.min(1.15, Math.max(0.2, scaleArea));
       return {
-        summary: `Résolution ${estW}×${cfg.targetHeight} px (${cfg.codec.toUpperCase()}) · ${effDur.toFixed(1)}s`,
-        minBytes: est * 0.65,
-        maxBytes: est * 1.35,
+        headline: `~${fmtBytes(est)}`,
+        summary: `Résolution cible ${estW}×${cfg.targetHeight} px (${cfg.codec.toUpperCase()}) · ${effDur.toFixed(1)}s`,
+        note: null as string | null,
+        warn: srcH > 0 && cfg.targetHeight > srcH,
       };
     }
     if (cfg.operation === 'trim') {
       return {
-        summary: `${cfg.fastTrim ? 'Coupe instantanée sans perte' : 'Découpe ré-encodée'} · ${effDur.toFixed(1)}s`,
-        minBytes: baseBytes * 0.9,
-        maxBytes: baseBytes * 1.08,
+        headline: `~${fmtBytes(baseBytes)}`,
+        summary: `${cfg.fastTrim ? 'Coupe instantanée sans ré-encodage' : 'Découpe ré-encodée'} · ${effDur.toFixed(1)}s`,
+        note: null as string | null,
+        warn: false,
       };
     }
     return {
+      headline: `~${fmtBytes(baseBytes * 0.95)}`,
       summary: `${cfg.outputFormat.toUpperCase()} · ${srcW}×${srcH} px · ${effDur.toFixed(1)}s`,
-      minBytes: baseBytes * 0.75,
-      maxBytes: baseBytes * 1.15,
+      note: null as string | null,
+      warn: false,
     };
   }
 
@@ -328,10 +377,10 @@
       const est =
         audioFormat === 'wav' ? effDur * 44100 * 2 * 2 : (effDur * bitrate * 1000) / 8;
       return {
-        inputBytes: mediaInfo.fileSize,
+        headline: `${fmtBytes(mediaInfo.fileSize)} → ~${fmtBytes(est)}`,
         summary: `${effDur.toFixed(1)}s · ${audioFormat.toUpperCase()} à ${bitrate} kbps`,
-        minBytes: est * 0.85,
-        maxBytes: est * 1.15,
+        note: null as string | null,
+        warn: false,
       };
     }
 
@@ -339,16 +388,10 @@
       const info = mediaInfoMap[files[0]] ?? mediaInfo;
       if (!info) return null;
       const cfg = perVideoConfig[files[0]] ?? snapshotGlobalVideoConfig();
-      const single = estimateForSingleVideo(info, cfg);
-      return {
-        inputBytes: info.fileSize,
-        ...single,
-      };
+      return estimateForSingleVideo(info, cfg);
     }
 
     let totalIn = 0;
-    let minSum = 0;
-    let maxSum = 0;
     let probedCount = 0;
     let totalDur = 0;
     for (const f of files) {
@@ -357,19 +400,37 @@
       probedCount += 1;
       totalIn += info.fileSize;
       totalDur += info.durationSec || 0;
-      const cfg = perVideoConfig[f] ?? snapshotGlobalVideoConfig();
-      const s = estimateForSingleVideo(info, cfg);
-      minSum += s.minBytes;
-      maxSum += s.maxBytes;
     }
     if (probedCount === 0) return null;
     return {
-      inputBytes: totalIn,
+      headline: `${fmtBytes(totalIn)} au total`,
       summary: `${probedCount} vidéo(s) · durée totale ${totalDur.toFixed(0)}s · ×${parallelism} en parallèle`,
-      minBytes: minSum,
-      maxBytes: maxSum,
+      note: 'Utilisez le test réel 3s sur la 1ʳᵉ vidéo pour valider votre réglage CRF/GPU avant de lancer le lot.',
+      warn: false,
     };
   });
+
+  async function runSampleTest() {
+    if (files.length === 0 || effectiveVideoOp !== 'compress') return;
+    sampleLoading = true;
+    sampleResult = null;
+    try {
+      sampleResult = await api.videoPreviewCompress(files[0], {
+        operation: 'compress',
+        outputFormat: videoFormat,
+        crf,
+        codec,
+        hwMode,
+        speedPreset,
+        targetHeight: compressHeight,
+        skipIfLarger,
+      });
+    } catch (e) {
+      appStore.notify('error', formatBackendError(e));
+    } finally {
+      sampleLoading = false;
+    }
+  }
 
   async function onFilesChanged(next: string[]) {
     resultText = null;
@@ -412,6 +473,7 @@
     }
     busy = true;
     resultText = null;
+    resultIncreased = false;
     lastOutputPath = null;
     batchReport = null;
     const useReplace = replaceOriginal && canReplaceInPlace;
@@ -479,6 +541,7 @@
                     ? cfg.targetHeight
                     : null,
               fps: cfg.fps,
+              skipIfLarger,
             },
           };
         });
@@ -494,11 +557,19 @@
         const rep = await api.videoProcessBatch(tasks, outDir, parallelism, tool.id);
         batchReport = rep;
         lastOutputPath = rep.items.find((i) => i.outputPaths.length > 0)?.outputPaths[0] ?? outDir;
-        const pctSaved =
-          rep.totalInputBytes > 0 && rep.totalOutputBytes < rep.totalInputBytes
-            ? ` (-${Math.round(((rep.totalInputBytes - rep.totalOutputBytes) / rep.totalInputBytes) * 100)}%)`
-            : '';
-        resultText = `${rep.succeeded}/${rep.totalVideos} vidéo(s) terminée(s) · ${fmtBytes(rep.totalInputBytes)} → ${fmtBytes(rep.totalOutputBytes)}${pctSaved}`;
+        let deltaTag = '';
+        if (rep.totalInputBytes > 0 && rep.totalOutputBytes > 0) {
+          const diffPct = Math.round(
+            ((rep.totalOutputBytes - rep.totalInputBytes) / rep.totalInputBytes) * 100
+          );
+          if (diffPct > 0) {
+            resultIncreased = true;
+            deltaTag = ` (+${diffPct}% — plus lourd !)`;
+          } else if (diffPct < 0) {
+            deltaTag = ` (${diffPct}%)`;
+          }
+        }
+        resultText = `${rep.succeeded}/${rep.totalVideos} vidéo(s) terminée(s) · ${fmtBytes(rep.totalInputBytes)} → ${fmtBytes(rep.totalOutputBytes)}${deltaTag}`;
       } else {
         if (effectiveVideoOp === 'frames') {
           const dir = await open({ directory: true, multiple: false });
@@ -551,6 +622,7 @@
                     ? targetHeight
                     : null,
               fps,
+              skipIfLarger,
             },
             useReplace,
             tool.id
@@ -564,13 +636,19 @@
               mediaInfo = nextInfo;
               mediaInfoMap = { [list[0]]: nextInfo };
             }
-            const gain =
-              prevSize > 0 && nextInfo.fileSize < prevSize
-                ? ` (-${Math.round(((prevSize - nextInfo.fileSize) / prevSize) * 100)}%)`
-                : '';
+            let delta = '';
+            if (prevSize > 0) {
+              const diffPct = Math.round(((nextInfo.fileSize - prevSize) / prevSize) * 100);
+              if (diffPct > 0) {
+                resultIncreased = true;
+                delta = ` (+${diffPct}% — plus lourd que l'original)`;
+              } else {
+                delta = ` (${diffPct}% économisés)`;
+              }
+            }
             const cmp =
               prevSize > 0
-                ? `${fmtBytes(prevSize)} → ${fmtBytes(nextInfo.fileSize)}${gain}`
+                ? `${fmtBytes(prevSize)} → ${fmtBytes(nextInfo.fileSize)}${delta}`
                 : fmtBytes(nextInfo.fileSize);
             resultText = useReplace
               ? `Vidéo remplacée directement (${cmp}) → ${list[0]}`
@@ -769,33 +847,33 @@
             <label class="field">
               <span>Codec vidéo</span>
               <select class="select" bind:value={codec}>
-                <option value="h264">H.264 (Compatibilité maximale)</option>
-                <option value="hevc">H.265 / HEVC (~35% plus compact)</option>
+                <option value="h264">H.264 (Universel)</option>
+                <option value="hevc">H.265 / HEVC (Compact)</option>
               </select>
             </label>
             <label class="field">
-              <span>Accélération matérielle (Carte graphique)</span>
+              <span>Accélération GPU</span>
               <select class="select" bind:value={hwMode}>
                 <option value="auto">
-                  Auto GPU ({gpuCaps?.h264Encoder ?? 'CPU rapide'})
+                  Auto ({gpuCaps?.h264Encoder ?? 'CPU rapide'})
                 </option>
-                <option value="nvenc">NVIDIA NVENC (RTX/GTX)</option>
+                <option value="nvenc">NVIDIA NVENC</option>
                 <option value="amf">AMD Radeon AMF</option>
                 <option value="qsv">Intel QuickSync</option>
-                <option value="cpu">CPU multi-cœurs uniquement</option>
+                <option value="cpu">CPU multi-cœurs</option>
               </select>
             </label>
           {/if}
 
           {#if effectiveVideoOp === 'compress'}
             <label class="field">
-              <span>Résolution cible</span>
+              <span>Résolution max</span>
               <select class="select" bind:value={compressHeight}>
                 <option value={null}>Conserver l’origine</option>
-                <option value={1080}>1080p (Full HD)</option>
-                <option value={720}>720p (HD — plus léger & rapide)</option>
-                <option value={480}>480p (SD)</option>
-                <option value={360}>360p (Compact)</option>
+                <option value={1080}>Max 1080p Full HD</option>
+                <option value={720}>Max 720p HD</option>
+                <option value={480}>Max 480p SD</option>
+                <option value={360}>Max 360p Compact</option>
               </select>
             </label>
             <label class="field">
@@ -927,16 +1005,61 @@
       {/if}
 
       {#if estimate}
-        <div class="estimate-card">
+        <div class="estimate-card" class:warn={estimate.warn || (sampleResult?.deltaPercent ?? 0) >= 0 && sampleResult !== null}>
           <div class="estimate-head">
-            <span>Aperçu estimé avant validation</span>
-            <span class="tabular-nums">
-              {fmtBytes(estimate.inputBytes)} → ~{fmtBytes(estimate.minBytes)} – {fmtBytes(estimate.maxBytes)}
-            </span>
+            <span>Détail du rendu & prévision avant validation</span>
+            <span class="tabular-nums">{estimate.headline}</span>
           </div>
           <div class="estimate-metrics">
             <span>{estimate.summary}</span>
           </div>
+          {#if estimate.note}
+            <p class="estimate-note">{estimate.note}</p>
+          {/if}
+
+          {#if !isAudioTool && effectiveVideoOp === 'compress' && files.length > 0}
+            <div class="preview-test-box">
+              <div class="preview-test-row">
+                <span class="preview-hint">
+                  Mesurer sur un vrai extrait (3s) avec vos paramètres exacts :
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  disabled={busy || sampleLoading}
+                  onclick={runSampleTest}
+                >
+                  <FlaskConical size={13} />
+                  {sampleLoading ? 'Test en cours...' : 'Tester un extrait réel (3s)'}
+                </button>
+              </div>
+
+              {#if sampleResult}
+                {@const isBloat = sampleResult.sampleOutputBytes >= sampleResult.sampleSourceBytes}
+                {@const absDelta = Math.abs(Math.round(sampleResult.deltaPercent))}
+                <div class="preview-test-row">
+                  <span class="tabular-nums">
+                    Extrait ({sampleResult.sampleDurationSec.toFixed(1)}s) :
+                    <strong>{fmtBytes(sampleResult.sampleSourceBytes)} → {fmtBytes(sampleResult.sampleOutputBytes)}</strong>
+                    · Projection totale :
+                    <strong>~{fmtBytes(sampleResult.estimatedFinalBytes)}</strong>
+                  </span>
+                  <span class="delta-pill" class:bloat={isBloat} class:gain={!isBloat}>
+                    {isBloat ? `+${absDelta}% (plus lourd)` : `-${absDelta}%`}
+                  </span>
+                </div>
+                <div class="estimate-metrics">
+                  <span>Encodeur réel : <strong>{sampleResult.encoderUsed}</strong></span>
+                  {#if sampleResult.targetWidth && sampleResult.targetHeight}
+                    <span>Sortie réelle : <strong>{sampleResult.targetWidth}×{sampleResult.targetHeight} px</strong></span>
+                  {/if}
+                </div>
+                {#if sampleResult.warningMessage}
+                  <p class="estimate-note warn">{sampleResult.warningMessage}</p>
+                {/if}
+              {/if}
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -947,6 +1070,12 @@
             <strong>Remplacer le(s) fichier(s) d’origine directement</strong> (écriture sécurisée dans le même dossier puis suppression après validation)
           </span>
         </label>
+        {#if replaceOriginal && !isAudioTool && effectiveVideoOp === 'compress'}
+          <label class="check">
+            <input type="checkbox" bind:checked={skipIfLarger} />
+            <span>Sécurité anti-alourdissement : conserver l’original intact si le fichier généré est plus volumineux</span>
+          </label>
+        {/if}
       {/if}
 
       <ActiveJobProgress toolId={tool.id} />
@@ -961,8 +1090,12 @@
       </div>
 
       {#if resultText}
-        <div class="result-banner">
-          <CheckCircle2 size={16} />
+        <div class="result-banner" class:warn={resultIncreased}>
+          {#if resultIncreased}
+            <AlertTriangle size={16} />
+          {:else}
+            <CheckCircle2 size={16} />
+          {/if}
           <span style="flex:1">{resultText}</span>
           {#if lastOutputPath}
             <button type="button" class="btn btn-secondary btn-xs" onclick={() => api.revealInExplorer(lastOutputPath!)}>
@@ -978,7 +1111,13 @@
             <li class="br-item" class:err={!item.success}>
               <span class="font-mono">{item.inputPath.split(/[/\\]/).pop()}</span>
               {#if item.success}
-                <span class="tabular-nums">{fmtBytes(item.inputBytes)} → {fmtBytes(item.outputBytes)}</span>
+                {@const pct = item.inputBytes > 0 ? Math.round(((item.outputBytes - item.inputBytes) / item.inputBytes) * 100) : 0}
+                <span class="tabular-nums">
+                  {fmtBytes(item.inputBytes)} → {fmtBytes(item.outputBytes)}
+                  {#if pct !== 0}
+                    <strong class:warn-txt={pct > 0}> ({pct > 0 ? `+${pct}%` : `${pct}%`})</strong>
+                  {/if}
+                </span>
               {:else}
                 <span class="br-err"><AlertTriangle size={13} /> {item.error}</span>
               {/if}
@@ -1098,13 +1237,38 @@
     padding: 3px 8px;
     font-size: 12px;
   }
-  .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+    gap: 14px;
+    align-items: end;
+  }
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--text-secondary); }
+  .estimate-note {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .estimate-note.warn {
+    color: var(--warning);
+    font-weight: 500;
+  }
+  .preview-hint {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .warn-txt { color: var(--warning); }
   .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-primary); }
   .wb-actions { display: flex; justify-content: flex-end; gap: 10px; }
   .result-banner {
     display: flex; align-items: center; gap: 10px; padding: 12px 14px;
     border-radius: var(--radius-sm); background: var(--success-soft); color: var(--success); font-size: 13px;
+  }
+  .result-banner.warn {
+    background: var(--warning-soft);
+    border: 1px solid var(--warning);
+    color: var(--warning);
   }
   .batch-results {
     list-style: none;
