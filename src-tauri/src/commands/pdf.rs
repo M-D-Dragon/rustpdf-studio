@@ -1092,3 +1092,20 @@ pub async fn images_to_pdf(
         }
     }
 }
+
+#[tauri::command]
+pub async fn pdf_compare(
+    left_input: String,
+    right_input: String,
+    state: State<'_, AppState>,
+) -> AppResult<convert::PdfCompareReport> {
+    let settings = state.current_settings();
+    let left = PathValidator::validate_existing_file(&left_input, settings.max_file_size_mb)?;
+    let right = PathValidator::validate_existing_file(&right_input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(&left, &["pdf"])?;
+    PathValidator::check_extension(&right, &["pdf"])?;
+
+    tokio::task::spawn_blocking(move || convert::compare_pdfs(&left, &right))
+        .await
+        .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?
+}

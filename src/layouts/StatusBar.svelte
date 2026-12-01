@@ -1,7 +1,7 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
   import { tr } from '$lib/stores/i18n';
-  import { Database, Cpu, Activity } from 'lucide-svelte';
+  import { Database, Cpu, Activity, Sparkles } from 'lucide-svelte';
 
   let activeJob = $derived(
     appStore.jobs.find((j) => j.status === 'running' || j.status === 'pending')
@@ -19,6 +19,17 @@
       <Cpu size={12} />
       {loadedCount} module{loadedCount > 1 ? 's' : ''} actif{loadedCount > 1 ? 's' : ''}
     </span>
+    {#if appStore.updateInfo?.updateAvailable}
+      <button
+        type="button"
+        class="status-update"
+        onclick={() => appStore.navigate('settings')}
+        title={appStore.updateInfo.statusMessage}
+      >
+        <Sparkles size={11} />
+        Mise à jour {appStore.updateInfo.latestTag}
+      </button>
+    {/if}
   </div>
 
   <button
@@ -72,5 +83,21 @@
   .status-right:hover {
     background: var(--bg-elevated);
     color: var(--text-primary);
+  }
+
+  .status-update {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 11px;
+  }
+
+  .status-update:hover {
+    filter: brightness(1.1);
   }
 </style>

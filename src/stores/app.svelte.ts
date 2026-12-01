@@ -2,6 +2,7 @@ import {
   api,
   formatBackendError,
   type AppSettings,
+  type AppUpdateInfo,
   type DashboardSummary,
   type JobRecord,
   type SystemDiagnostics,
@@ -44,6 +45,7 @@ class AppStore {
   dashboard = $state<DashboardSummary | null>(null);
   settings = $state<AppSettings | null>(null);
   diagnostics = $state<SystemDiagnostics | null>(null);
+  updateInfo = $state<AppUpdateInfo | null>(null);
   jobs = $state<JobRecord[]>([]);
   toasts = $state<ToastMessage[]>([]);
   bootstrapped = $state(false);
@@ -70,8 +72,21 @@ class AppStore {
         this.upsertJob(job);
       });
       this.bootstrapped = true;
+      if (settings.autoCheckUpdates !== false) {
+        void this.checkUpdates();
+      }
     } catch (err) {
       this.notify('error', 'Initialisation partielle', formatBackendError(err));
+    }
+  }
+
+  async checkUpdates(channelOverride?: string | null, repoOverride?: string | null) {
+    try {
+      const info = await api.checkAppUpdate(channelOverride, repoOverride);
+      this.updateInfo = info;
+      return info;
+    } catch {
+      return null;
     }
   }
 

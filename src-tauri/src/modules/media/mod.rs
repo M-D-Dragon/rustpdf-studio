@@ -69,6 +69,12 @@ pub struct AudioOptions {
     pub volume_factor: Option<f32>,
     pub speed_factor: Option<f32>,
     pub reverse: Option<bool>,
+    #[serde(default)]
+    pub normalize: Option<bool>,
+    #[serde(default)]
+    pub fade_in_sec: Option<f64>,
+    #[serde(default)]
+    pub fade_out_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -475,10 +481,14 @@ where
     Ok(())
 }
 
-/// Builds audio filter chain supporting volume, speed (`atempo`), loudness normalization, and reverse (`areverse`).
+/// Builds audio filter chain supporting volume, speed (`atempo`), loudness normalization, fades, and reverse (`areverse`).
 pub fn build_audio_filters(opts: &AudioOptions) -> Option<String> {
+    build_audio_filters_with_duration(opts, 0.0)
+}
+
+pub fn build_audio_filters_with_duration(opts: &AudioOptions, clip_dur_sec: f64) -> Option<String> {
     let mut chain = Vec::new();
-    if opts.operation == "normalize" {
+    if opts.operation == "normalize" || opts.normalize.unwrap_or(false) {
         chain.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
     }
     if let Some(vol) = opts.volume_factor.filter(|&v| (v - 1.0).abs() > 0.02) {
@@ -486,6 +496,23 @@ pub fn build_audio_filters(opts: &AudioOptions) -> Option<String> {
     }
     if let Some(spd) = opts.speed_factor.filter(|&s| (s - 1.0).abs() > 0.02) {
         chain.push(format!("atempo={:.2}", spd.clamp(0.5, 2.0)));
+    }
+    if let Some(fi) = opts.fade_in_sec.filter(|&d| d > 0.05) {
+        chain.push(format!("afade=t=in:st=0:d={:.2}", fi.clamp(0.1, 30.0)));
+    }
+    if let Some(fo) = opts.fade_out_sec.filter(|&d| d > 0.05) {
+        let dur_eff = if clip_dur_sec > fo + 0.2 {
+            clip_dur_sec
+        } else {
+            opts.duration_sec.unwrap_or(0.0)
+        };
+        if dur_eff > fo + 0.1 {
+            let st = (dur_eff - fo).max(0.0);
+            chain.push(format!(
+                "afade=t=out:st={st:.2}:d={:.2}",
+                fo.clamp(0.1, 30.0)
+            ));
+        }
     }
     if opts.reverse.unwrap_or(false) {
         chain.push("areverse".to_string());
@@ -561,7 +588,7 @@ where
     if opts.operation == "extract" {
         args.push("-vn".into());
     }
-    if let Some(af) = build_audio_filters(opts) {
+    if let Some(af) = build_audio_filters_with_duration(opts, duration) {
         args.extend(["-af".into(), af]);
     }
 
@@ -1158,6 +1185,133 @@ where
         return Ok(vec![output_path.to_string_lossy().to_string()]);
     }
 
+    if opts.operation == "enhance" {
+        let caps = probe_gpu_capabilities(settings).await;
+        let codec = opts.codec.as_deref().unwrap_or("h264");
+        let hw_mode = opts.hw_mode.as_deref().unwrap_or("auto");
+        let hw = pick_hw_encoder(&caps, codec, hw_mode);
+        let crf = opts.crf.unwrap_or(23).clamp(16, 36);
+        let gpu_cq = (crf + 3).clamp(18, 42);
+
+        let mut vf_parts = vec![
+            "yadif=mode=0:parity=-1:deint=1".to_string(),
+            "hqdn3d=1.5:1.5:6:6".to_string(),
+        ];
+        if let Some(h) = opts.target_height.filter(|&v| v >= 144) {
+            let even_h = (h.clamp(144, 2160) / 2) * 2;
+            vf_parts.push(format!("scale=-2:'min({even_h},ih)':flags=lanczos"));
+        }
+        vf_parts.push("format=yuv420p".into());
+
+        let mut e_args = Vec::new();
+        if let Some(enc) = hw.as_deref() {
+            if enc.ends_with("_nvenc") || enc.ends_with("_qsv") {
+                e_args.extend(["-hwaccel".into(), "auto".into()]);
+            }
+        }
+        e_args.extend(["-i".into(), input.to_string_lossy().to_string()]);
+        e_args.extend(["-vf".into(), vf_parts.join(",")]);
+        if !audio_codec.is_empty() {
+            e_args.extend([
+                "-af".into(),
+                "loudnorm=I=-16:TP=-1.5:LRA=11".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "160k".into(),
+            ]);
+        }
+        match hw.as_deref() {
+            Some("h264_nvenc") => e_args.extend([
+                "-c:v".into(),
+                "h264_nvenc".into(),
+                "-preset".into(),
+                "p3".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                gpu_cq.to_string(),
+                "-b:v".into(),
+                "0".into(),
+            ]),
+            Some("hevc_nvenc") => e_args.extend([
+                "-c:v".into(),
+                "hevc_nvenc".into(),
+                "-preset".into(),
+                "p3".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                gpu_cq.to_string(),
+                "-b:v".into(),
+                "0".into(),
+                "-tag:v".into(),
+                "hvc1".into(),
+            ]),
+            Some("h264_amf") => e_args.extend([
+                "-c:v".into(),
+                "h264_amf".into(),
+                "-quality".into(),
+                "balanced".into(),
+                "-rc".into(),
+                "cqp".into(),
+                "-qp_i".into(),
+                gpu_cq.to_string(),
+                "-qp_p".into(),
+                gpu_cq.to_string(),
+            ]),
+            Some("hevc_amf") => e_args.extend([
+                "-c:v".into(),
+                "hevc_amf".into(),
+                "-quality".into(),
+                "balanced".into(),
+                "-rc".into(),
+                "cqp".into(),
+                "-qp_i".into(),
+                gpu_cq.to_string(),
+                "-qp_p".into(),
+                gpu_cq.to_string(),
+                "-tag:v".into(),
+                "hvc1".into(),
+            ]),
+            _ => e_args.extend([
+                "-c:v".into(),
+                if codec.eq_ignore_ascii_case("hevc") {
+                    "libx265"
+                } else {
+                    "libx264"
+                }
+                .into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-crf".into(),
+                crf.to_string(),
+                "-threads".into(),
+                "0".into(),
+            ]),
+        }
+        e_args.extend([
+            "-movflags".into(),
+            "+faststart".into(),
+            output_path.to_string_lossy().to_string(),
+        ]);
+
+        on_progress(
+            5,
+            "Désentrelacement, débruitage léger & normalisation audio...".into(),
+        );
+        run_ffmpeg_with_progress(
+            &ffmpeg,
+            e_args,
+            duration,
+            "Amélioration Vidéo",
+            cancel,
+            on_progress,
+        )
+        .await?;
+        return Ok(vec![output_path.to_string_lossy().to_string()]);
+    }
+
     let mut args = Vec::new();
     if let Some(start) = opts.start_sec.filter(|s| *s > 0.0) {
         args.extend(["-ss".into(), format!("{start:.3}")]);
@@ -1170,6 +1324,22 @@ where
     match opts.operation.as_str() {
         "extract_audio" => {
             args.push("-vn".into());
+        }
+        "mute" => {
+            args.extend(["-c:v".into(), "copy".into(), "-an".into()]);
+        }
+        "subtitles" => {
+            let sub_codec = if opts.output_format.eq_ignore_ascii_case("vtt") {
+                "webvtt"
+            } else {
+                "srt"
+            };
+            args.extend([
+                "-map".into(),
+                "0:s:0".into(),
+                "-c:s".into(),
+                sub_codec.into(),
+            ]);
         }
         "trim" if opts.fast_trim.unwrap_or(true) => {
             args.extend([
@@ -1196,6 +1366,170 @@ where
     )
     .await?;
     Ok(vec![output_path.to_string_lossy().to_string()])
+}
+
+/// Concatenates multiple videos into a single file (instant lossless demuxer or unified GPU/CPU re-encode).
+pub async fn merge_videos<F>(
+    inputs: &[PathBuf],
+    output_path: &Path,
+    opts: &VideoOptions,
+    settings: &AppSettings,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> AppResult<u64>
+where
+    F: FnMut(u8, String),
+{
+    if inputs.len() < 2 {
+        return Err(AppError::Validation(
+            "sélectionnez au moins 2 vidéos à fusionner".into(),
+        ));
+    }
+    let ffmpeg = resolve_ffmpeg(settings)?;
+    on_progress(4, "Analyse des vidéos à fusionner...".into());
+    let mut total_dur = 0.0f64;
+    for p in inputs {
+        if let Ok(m) = probe_media(p, settings).await {
+            total_dur += m.duration_sec;
+        }
+    }
+
+    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "ffvconcat")?;
+    let list_file = ws.child("concat.txt");
+    let mut body = String::new();
+    for p in inputs {
+        let escaped = p.to_string_lossy().replace('\'', "'\\''");
+        body.push_str(&format!("file '{escaped}'\n"));
+    }
+    std::fs::write(&list_file, body)?;
+
+    let lossless = opts.fast_trim.unwrap_or(true);
+    let mut args = vec![
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list_file.to_string_lossy().to_string(),
+    ];
+    if lossless {
+        args.extend([
+            "-c".into(),
+            "copy".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            output_path.to_string_lossy().to_string(),
+        ]);
+        on_progress(15, "Fusion vidéo sans perte (flux direct)...".into());
+        if run_ffmpeg_with_progress(
+            &ffmpeg,
+            args,
+            total_dur,
+            "Fusion Vidéo",
+            cancel,
+            &mut on_progress,
+        )
+        .await
+        .is_ok()
+        {
+            return Ok(std::fs::metadata(output_path)?.len());
+        }
+        on_progress(
+            20,
+            "Codecs mixtes détectés — bascule vers ré-encodage unifié GPU/CPU...".into(),
+        );
+    }
+
+    // Unified re-encode fallback (handles mismatched codecs safely)
+    let first_probe = probe_media(&inputs[0], settings).await.ok();
+    let v_stream = first_probe
+        .as_ref()
+        .and_then(|m| m.streams.iter().find(|s| s.codec_type == "video"));
+    let target_w = v_stream.and_then(|s| s.width).unwrap_or(1280).max(320);
+    let target_h = opts
+        .target_height
+        .unwrap_or_else(|| v_stream.and_then(|s| s.height).unwrap_or(720))
+        .max(240);
+    let caps = probe_gpu_capabilities(settings).await;
+    let hw = pick_hw_encoder(
+        &caps,
+        opts.codec.as_deref().unwrap_or("h264"),
+        opts.hw_mode.as_deref().unwrap_or("auto"),
+    );
+
+    let mut u_args = Vec::new();
+    let mut filter_inputs = String::new();
+    let mut concat_refs = String::new();
+    for (idx, p) in inputs.iter().enumerate() {
+        u_args.extend(["-i".into(), p.to_string_lossy().to_string()]);
+        filter_inputs.push_str(&format!(
+            "[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{idx}];"
+        ));
+        concat_refs.push_str(&format!("[v{idx}][{idx}:a]"));
+    }
+    let filter_complex = format!(
+        "{filter_inputs}{concat_refs}concat=n={}:v=1:a=1[v][a]",
+        inputs.len()
+    );
+    u_args.extend([
+        "-filter_complex".into(),
+        filter_complex,
+        "-map".into(),
+        "[v]".into(),
+        "-map".into(),
+        "[a]".into(),
+    ]);
+    match hw.as_deref() {
+        Some("h264_nvenc") => u_args.extend([
+            "-c:v".into(),
+            "h264_nvenc".into(),
+            "-preset".into(),
+            "p3".into(),
+            "-cq".into(),
+            "25".into(),
+        ]),
+        Some("hevc_nvenc") => u_args.extend([
+            "-c:v".into(),
+            "hevc_nvenc".into(),
+            "-preset".into(),
+            "p3".into(),
+            "-cq".into(),
+            "26".into(),
+        ]),
+        Some("h264_amf") => u_args.extend([
+            "-c:v".into(),
+            "h264_amf".into(),
+            "-quality".into(),
+            "speed".into(),
+        ]),
+        _ => u_args.extend([
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-crf".into(),
+            "24".into(),
+        ]),
+    }
+    u_args.extend([
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "128k".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        output_path.to_string_lossy().to_string(),
+    ]);
+    run_ffmpeg_with_progress(
+        &ffmpeg,
+        u_args,
+        total_dur,
+        "Fusion Vidéo unifiée",
+        cancel,
+        on_progress,
+    )
+    .await?;
+    Ok(std::fs::metadata(output_path)?.len())
 }
 
 #[cfg(test)]
@@ -1313,10 +1647,15 @@ mod tests {
             volume_factor: Some(1.4),
             speed_factor: Some(1.25),
             reverse: Some(true),
+            normalize: Some(true),
+            fade_in_sec: Some(1.5),
+            fade_out_sec: None,
         })
         .unwrap();
+        assert!(af.contains("loudnorm="));
         assert!(af.contains("volume=1.40"));
         assert!(af.contains("atempo=1.25"));
+        assert!(af.contains("afade=t=in"));
         assert!(af.contains("areverse"));
     }
 }

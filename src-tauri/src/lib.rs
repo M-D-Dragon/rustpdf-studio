@@ -7,6 +7,7 @@ pub mod modules;
 pub mod security;
 pub mod services;
 pub mod storage;
+pub mod updater;
 
 use database::Database;
 use services::AppState;
@@ -45,6 +46,11 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::get_diagnostics,
+            commands::get_diagnostics_with_updates,
+            commands::auto_detect_engines,
+            commands::install_external_engine,
+            commands::check_app_update,
+            commands::install_app_update,
             commands::list_jobs,
             commands::cancel_job,
             commands::clean_temp_dir,
@@ -62,6 +68,7 @@ pub fn run() {
             commands::pdf::pdf_preview_page,
             commands::pdf::images_to_pdf,
             commands::pdf::pdf_estimate,
+            commands::pdf::pdf_compare,
             commands::pdf::pdf_protect,
             commands::pdf::pdf_unlock,
             commands::pdf::pdf_redact,
@@ -87,6 +94,7 @@ pub fn run() {
             commands::media::audio_process,
             commands::media::video_process,
             commands::media::video_process_batch,
+            commands::media::video_merge,
             commands::office::office_get_status,
             commands::office::office_estimate,
             commands::office::office_convert,

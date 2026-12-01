@@ -66,6 +66,17 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.7.2 — Détection Terminal, Installateur Intégré, Traitements Étendus & Canal Nightly *(Accompli)*
+- **Paramètres → Détection automatique Terminal (`where` / `which`)** : bouton dédiée qui interroge le terminal système et les répertoires standards pour localiser automatiquement FFmpeg, LibreOffice, Tectonic, MiKTeX, Tesseract et Ghostscript (ou indique explicitement leur absence), et pré-remplit leurs chemins personnalisés.
+- **Diagnostic → Installation & Mises à jour directes des moteurs** : boutons **« Installer »** et **« Mettre à jour »** directement depuis l’application (`winget` / `scoop` / `cargo`), détection de versions/mises à jour disponibles (`winget list --upgrade-available`), et priorité absolue aux moteurs **100 % natifs Rust** (`csv_to_pdf`, `md_to_pdf`, `docx_to_pdf_native`, `pdf_to_docx`, `pdf.compare`, Suite PDF & Images) afin d’utiliser le strict minimum de dépendances externes.
+- **Nouveaux traitements maximum** :
+  - **Vidéo & Audio** : `video.merge` (fusion multi-vidéos flux direct / GPU unifié), `video.mute` (retrait audio instantané `-c:v copy -an`), `video.enhance` (désentrelacement `yadif`, débruitage + normalisation EBU R128), `video.subtitles` (extraction SRT/VTT), fondus `afade` et normalisation EBU R128 dans Effets Audio.
+  - **PDF Natif Rust** : `pdf.compare` (comparaison texte + visuelle pixel par pixel page par page sans outil externe).
+  - **Traitement par lots étendu (14 modes)** : Vidéo (Compression GPU, Mute, Améliorer, Extract Audio), Audio (Conversion + EBU R128), PDF (Compression, Filigrane/Numéros, Chiffrement AES-128, Export Texte), Images (Conversion, Redim/Rotation, Filtres photo, Détourage PNG), Office → PDF.
+- **Mises à jour automatiques Stable & Nightly (`updater` + GitHub Actions)** : vérification des releases GitHub selon le canal choisi (*Stable* ou *Nightly*), notification dans la barre d’état, téléchargement et lancement direct de l’installateur depuis l’application, et workflows CI + Release + Nightly prêts sur GitHub (`MohamedDaboub/rustpdf-studio`).
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

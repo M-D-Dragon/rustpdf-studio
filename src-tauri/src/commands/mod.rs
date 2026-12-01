@@ -6,7 +6,11 @@ pub mod office;
 pub mod pdf;
 pub mod projects;
 
-use crate::config::{collect_diagnostics, AppSettings, SystemDiagnostics};
+use crate::config::{
+    auto_detect_engines_via_terminal, collect_diagnostics, install_or_update_engine,
+    probe_engines_with_updates, scan_engine_updates, AppSettings, EngineAutoDetectReport,
+    EngineInstallResult, SystemDiagnostics,
+};
 use crate::database::{ProjectSummary, RecentFile, ToolUsageStat};
 use crate::errors::{AppError, AppResult};
 use crate::jobs::JobRecord;
@@ -14,6 +18,9 @@ use crate::modules::ToolModuleDescriptor;
 use crate::security::PathValidator;
 use crate::services::AppState;
 use crate::storage::cleanup_orphan_temp_dirs;
+use crate::updater::{
+    check_github_update, download_and_launch_installer, validate_repo_slug, AppUpdateInfo,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
@@ -72,6 +79,16 @@ pub fn save_settings(
     }
     new_settings.max_concurrent_jobs = new_settings.max_concurrent_jobs.clamp(1, 8);
     new_settings.auto_save_interval_sec = new_settings.auto_save_interval_sec.clamp(5, 300);
+    new_settings.update_channel = if new_settings.update_channel.eq_ignore_ascii_case("nightly") {
+        "nightly".to_string()
+    } else {
+        "stable".to_string()
+    };
+    if !new_settings.update_repo.trim().is_empty() {
+        new_settings.update_repo = validate_repo_slug(&new_settings.update_repo)?;
+    } else {
+        new_settings.update_repo = "MohamedDaboub/rustpdf-studio".to_string();
+    }
 
     if !new_settings.output_dir.trim().is_empty() {
         let out_path = PathBuf::from(&new_settings.output_dir);
@@ -159,4 +176,106 @@ pub fn reveal_in_explorer(path: String, state: State<'_, AppState>) -> AppResult
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn auto_detect_engines(
+    apply_to_settings: Option<bool>,
+    state: State<'_, AppState>,
+) -> AppResult<EngineAutoDetectReport> {
+    let settings = state.current_settings();
+    let report = tokio::task::spawn_blocking(move || auto_detect_engines_via_terminal(settings))
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+
+    if apply_to_settings.unwrap_or(true) {
+        state.db.save_settings(&report.settings)?;
+        *state.settings.write().expect("settings lock poisoned") = report.settings.clone();
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn get_diagnostics_with_updates(
+    state: State<'_, AppState>,
+) -> AppResult<SystemDiagnostics> {
+    let settings = state.current_settings();
+    let (sqlite_ok, sqlite_version) = match state.db.sqlite_version() {
+        Ok(ver) => (true, ver),
+        Err(e) => (false, format!("Erreur: {e}")),
+    };
+    let data_dir = state.data_dir.clone();
+    let mut diag = tokio::task::spawn_blocking(move || {
+        let mut d = collect_diagnostics(&settings, &data_dir, sqlite_ok, sqlite_version);
+        let upgrades = scan_engine_updates();
+        if !upgrades.is_empty() {
+            d.engines = probe_engines_with_updates(&settings, &upgrades);
+        }
+        d
+    })
+    .await
+    .map_err(|e| AppError::Processing(e.to_string()))?;
+
+    diag.missing_dependencies = diag
+        .engines
+        .iter()
+        .filter(|e| !e.available)
+        .map(|e| format!("{} — {}", e.name, e.required_for))
+        .collect();
+    Ok(diag)
+}
+
+#[tauri::command]
+pub async fn install_external_engine(
+    engine_id: String,
+    upgrade: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<EngineInstallResult> {
+    let settings = state.current_settings();
+    let jobs = state.jobs.clone();
+    let res =
+        install_or_update_engine(&engine_id, upgrade.unwrap_or(false), settings, app, jobs).await?;
+
+    if let Some(ref found_path) = res.detected_path {
+        let mut updated = state.current_settings();
+        match engine_id.as_str() {
+            "ffmpeg" => updated.ffmpeg_path = Some(found_path.clone()),
+            "libreoffice" => updated.libreoffice_path = Some(found_path.clone()),
+            "tectonic" => updated.tectonic_path = Some(found_path.clone()),
+            "tesseract" => updated.tesseract_path = Some(found_path.clone()),
+            "ghostscript" => updated.ghostscript_path = Some(found_path.clone()),
+            _ => {}
+        }
+        let _ = state.db.save_settings(&updated);
+        *state.settings.write().expect("settings lock poisoned") = updated;
+    }
+
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn check_app_update(
+    channel_override: Option<String>,
+    repo_override: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<AppUpdateInfo> {
+    let settings = state.current_settings();
+    let ch = channel_override.unwrap_or(settings.update_channel);
+    let repo = repo_override
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or(settings.update_repo);
+    Ok(check_github_update(env!("CARGO_PKG_VERSION"), &ch, &repo).await)
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    asset_url: String,
+    asset_name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let settings = state.current_settings();
+    let tmp = PathBuf::from(&settings.temp_dir);
+    download_and_launch_installer(asset_url, asset_name, &tmp, app, state.jobs.clone()).await
 }

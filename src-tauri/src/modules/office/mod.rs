@@ -171,8 +171,7 @@ pub fn markdown_to_pdf_native(
     let page_w = 595.28f32;
     let page_h = 841.89f32;
     let margin = 48.0f32;
-    let max_chars = 82usize;
-
+    let _ = (page_w, page_h, margin);
     let mut lines_styled: Vec<(f32, String)> = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim_end();
@@ -185,22 +184,45 @@ pub fn markdown_to_pdf_native(
         } else if trimmed.is_empty() {
             lines_styled.push((10.5, String::new()));
         } else {
-            let mut cur = String::new();
-            for word in trimmed.split_whitespace() {
-                if cur.len() + word.len() + 1 > max_chars && !cur.is_empty() {
-                    lines_styled.push((10.5, cur.clone()));
-                    cur.clear();
-                }
-                if !cur.is_empty() {
-                    cur.push(' ');
-                }
-                cur.push_str(word);
-            }
-            if !cur.is_empty() {
-                lines_styled.push((10.5, cur));
-            }
+            push_wrapped_lines(&mut lines_styled, trimmed, 82, 10.5);
         }
     }
+
+    render_styled_lines_pdf(
+        &lines_styled,
+        output_path,
+        "Moteur natif Rust (lopdf)",
+        "Document Markdown/Texte paginé A4 généré localement.",
+    )
+}
+
+fn push_wrapped_lines(out: &mut Vec<(f32, String)>, text: &str, max_chars: usize, size: f32) {
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        if cur.len() + word.len() + 1 > max_chars && !cur.is_empty() {
+            out.push((size, cur.clone()));
+            cur.clear();
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        out.push((size, cur));
+    }
+}
+
+fn render_styled_lines_pdf(
+    lines_styled: &[(f32, String)],
+    output_path: &Path,
+    engine_used: &str,
+    notes: &str,
+) -> AppResult<OfficeConversionResult> {
+    let page_w = 595.28f32;
+    let page_h = 841.89f32;
+    let margin = 48.0f32;
+    let _ = (page_w, page_h, margin);
 
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
@@ -218,7 +240,7 @@ pub fn markdown_to_pdf_native(
     let mut ops = String::new();
     let mut y = page_h - margin;
 
-    for (size, text) in &lines_styled {
+    for (size, text) in lines_styled {
         let step = size * 1.45;
         if y - step < margin {
             let content_id = doc.add_object(Stream::new(dictionary! {}, ops.into_bytes()));
@@ -272,19 +294,105 @@ pub fn markdown_to_pdf_native(
     Ok(OfficeConversionResult {
         output_path: output_path.to_string_lossy().to_string(),
         output_bytes: bytes,
-        engine_used: "Moteur natif Rust (lopdf)".into(),
-        notes: Some("Document Markdown/Texte paginé A4 généré localement.".into()),
+        engine_used: engine_used.to_string(),
+        notes: Some(notes.to_string()),
     })
 }
 
-/// Converts a PDF to PDF/A-2b via Ghostscript when available.
-pub fn pdf_to_pdfa_gs(input: &Path, output_path: &Path) -> AppResult<OfficeConversionResult> {
-    let gs = resolve_binary(None, &["gswin64c", "gswin32c", "gs"]).ok_or_else(|| {
-        AppError::MissingEngine {
-            engine: "Ghostscript".into(),
-            install_hint: "winget install ArtifexSoftware.Ghostscript  |  brew install ghostscript"
-                .into(),
+/// Converts a `.docx` Word archive to PDF natively in Rust by extracting paragraphs from `word/document.xml`
+/// when LibreOffice is absent or unnecessary.
+pub fn docx_to_pdf_native(input: &Path, output_path: &Path) -> AppResult<OfficeConversionResult> {
+    let file = File::open(input)?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::Processing(format!("archive DOCX illisible : {e}")))?;
+    let mut xml = String::new();
+    {
+        use std::io::Read;
+        let mut doc_entry = zip.by_name("word/document.xml").map_err(|_| {
+            AppError::Processing("word/document.xml introuvable dans le DOCX".into())
+        })?;
+        doc_entry.read_to_string(&mut xml)?;
+    }
+
+    let paragraphs = extract_docx_paragraphs(&xml);
+    if paragraphs.is_empty() {
+        return Err(AppError::Validation(
+            "aucun texte lisible trouvé dans ce DOCX (utilisez LibreOffice pour les documents uniquement graphiques)".into(),
+        ));
+    }
+
+    let mut lines_styled: Vec<(f32, String)> = Vec::new();
+    for para in paragraphs {
+        let trimmed = para.trim();
+        if trimmed.is_empty() {
+            lines_styled.push((10.5, String::new()));
+        } else {
+            push_wrapped_lines(&mut lines_styled, trimmed, 82, 10.5);
+            lines_styled.push((6.0, String::new()));
         }
+    }
+
+    render_styled_lines_pdf(
+        &lines_styled,
+        output_path,
+        "Moteur natif Rust (OOXML → lopdf)",
+        "Conversion Word DOCX → PDF sans LibreOffice (extraction texte structurée).",
+    )
+}
+
+fn extract_docx_paragraphs(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in xml.split("<w:p") {
+        let Some(body_start) = part.find('>') else {
+            continue;
+        };
+        let chunk = &part[body_start + 1..];
+        let end = chunk.find("</w:p>").unwrap_or(chunk.len());
+        let p_xml = &chunk[..end];
+
+        let mut text = String::new();
+        let mut rest = p_xml;
+        while let Some(t_idx) = rest.find("<w:t") {
+            let after_t = &rest[t_idx + 4..];
+            if let Some(gt) = after_t.find('>') {
+                let inner = &after_t[gt + 1..];
+                if let Some(close) = inner.find("</w:t>") {
+                    let raw = &inner[..close];
+                    text.push_str(
+                        &raw.replace("&amp;", "&")
+                            .replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace("&quot;", "\"")
+                            .replace("&apos;", "'"),
+                    );
+                    rest = &inner[close + 6..];
+                    continue;
+                }
+            }
+            break;
+        }
+        let cleaned = text.trim();
+        if !cleaned.is_empty() {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
+}
+
+/// Converts a PDF to PDF/A-2b via Ghostscript when available.
+pub fn pdf_to_pdfa_gs(
+    input: &Path,
+    output_path: &Path,
+    settings: &AppSettings,
+) -> AppResult<OfficeConversionResult> {
+    let gs = resolve_binary(
+        settings.ghostscript_path.as_deref(),
+        &["gswin64c", "gswin32c", "gs"],
+    )
+    .ok_or_else(|| AppError::MissingEngine {
+        engine: "Ghostscript".into(),
+        install_hint: "winget install ArtifexSoftware.Ghostscript  |  brew install ghostscript"
+            .into(),
     })?;
 
     let out = Command::new(gs)

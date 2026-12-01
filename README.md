@@ -48,19 +48,22 @@ rustpdf-studio/
 
 ## Moteurs & Dépendances
 
-### Intégrés nativement en Rust (aucune installation requise)
-- **PDF** : `lopdf` + `hayro` (rasterizer pur Rust PDF → PNG/JPEG/WebP) + `image` + `flate2` (fusion, division, extraction, réorganisation/rotation/rognage, compression, filigrane/numéros/tampons, métadonnées, extraction texte/Markdown/HTML/images, Images → PDF).
-- **Images** : `image` (compression, conversion PNG/JPEG/WebP/BMP/TIFF, redimensionnement Lanczos3, recadrage, rotation/miroir, filtres, luminosité/contraste/saturation/netteté, collages, détourage chromatique local).
-- **Office natif** : `CSV → PDF` paginé et `PDF → CSV`.
+### Intégrés nativement en Rust (0 moteur externe requis)
+- **PDF** : `lopdf` + `hayro` + `image` + `flate2` + `sha2` (fusion, division, extraction, réorganisation/rotation/rognage sur vignettes, compression, filigrane/numéros/tampons, chiffrement AES-128, censure physique, signature manuscrite SHA-256, métadonnées, export texte/Markdown/HTML/images, Images → PDF, **comparaison texte + visuelle de 2 PDF**).
+- **Images** : `image` (compression, conversion PNG/JPEG/WebP/BMP/TIFF, redimensionnement Lanczos3, recadrage, rotation/miroir, filtres, luminosité/contraste/saturation/netteté, collages en grille, détourage chromatique BFS local).
+- **Office natif** : `CSV ↔ PDF`, `Markdown/TXT → PDF`, `DOCX → PDF` (extraction OOXML native) et `PDF → DOCX` (texte éditable ou fidélité visuelle).
+- **Traitement par lots (14 modes)** : compression/optimisation vidéo GPU, suppression audio, amélioration vidéo, audio normalisé EBU R128, PDF (compression, filigrane, chiffrement AES-128, export texte), Images (conversion, redim/rotation, filtres, détourage) et Office → PDF.
+- **Mises à jour intégrées** : détection et installation de nouvelles versions **Stable** et **Nightly** via GitHub Releases.
 - **Base de données** : SQLite 3 (`rusqlite` `bundled`, mode WAL) avec stockage dédupliqué SHA-256 des pièces jointes sur disque.
 
-### Moteurs externes optionnels (détectés à la demande)
+### Moteurs externes optionnels (détection Terminal & installation en 1 clic dans Paramètres)
 | Moteur | Usage | Installation Windows |
 | :--- | :--- | :--- |
-| `ffmpeg` / `ffprobe` | Audio & Vidéo (conversion, découpe, fusion, normalisation, compression, GIF 2 passes, frames) | `winget install Gyan.FFmpeg` |
-| `soffice` (LibreOffice) | Conversions fidèles Word / Excel / PowerPoint ↔ PDF | `winget install TheDocumentFoundation.LibreOffice` |
-| `tectonic` / `pdflatex` | Compilation PDF du Studio LaTeX (mode isolé `-no-shell-escape`) | `cargo install tectonic` ou `winget install MiKTeX.MiKTeX` |
+| `ffmpeg` / `ffprobe` | Audio & Vidéo (compression GPU NVENC/AMF/QSV, découpe, fusion, suppression audio, sous-titres, normalisation, GIF 2 passes, frames) | `winget install Gyan.FFmpeg` |
+| `soffice` (LibreOffice) | Optionnel — mise en page fidèle Word / Excel / PowerPoint ↔ PDF | `winget install TheDocumentFoundation.LibreOffice` |
+| `tectonic` / `pdflatex` | Compilation PDF du Studio LaTeX (aperçu structuré actif sans moteur externe) | `cargo install tectonic` ou `winget install MiKTeX.MiKTeX` |
 | `tesseract` | OCR sur images et scans | `winget install UB-Mannheim.TesseractOCR` |
+| `ghostscript` | Normalisation archivistique PDF/A-2b | `winget install ArtifexSoftware.Ghostscript` |
 
 ---
 

@@ -66,6 +66,9 @@
   let volumeFactor = $state(1.0);
   let speedFactor = $state(1.0);
   let reverseAudio = $state(false);
+  let normalizeAudio = $state(false);
+  let fadeInSec = $state(0);
+  let fadeOutSec = $state(0);
 
   // Video opts
   let videoOp = $state('compress');
@@ -75,6 +78,7 @@
   let hwMode = $state('auto');
   let speedPreset = $state('auto');
   let fastTrim = $state(true);
+  let subFormat = $state('srt');
   let compressHeight = $state<number | null>(null);
   let targetHeight = $state(720);
   let fps = $state(12);
@@ -109,6 +113,14 @@
         return 'frames';
       case 'video.extract_audio':
         return 'extract_audio';
+      case 'video.merge':
+        return 'merge';
+      case 'video.mute':
+        return 'mute';
+      case 'video.enhance':
+        return 'enhance';
+      case 'video.subtitles':
+        return 'subtitles';
       default:
         return videoOp;
     }
@@ -216,11 +228,16 @@
   });
 
   let canReplaceInPlace = $derived(
-    isAudioTool ? effectiveAudioOp !== 'merge' : effectiveVideoOp !== 'frames'
+    isAudioTool
+      ? effectiveAudioOp !== 'merge'
+      : effectiveVideoOp !== 'frames' && effectiveVideoOp !== 'merge' && effectiveVideoOp !== 'subtitles'
   );
 
   let primaryCtaLabel = $derived.by(() => {
     if (busy) return 'Traitement FFmpeg en cours...';
+    if (!isAudioTool && effectiveVideoOp === 'merge') {
+      return `Fusionner (${files.length} vidéos)`;
+    }
     if (!isAudioTool && files.length > 1) {
       return `Lancer (${files.length} vidéos · ×${parallelism})`;
     }
@@ -234,6 +251,7 @@
       case 'audio.effects':
         return 'Appliquer effets';
       case 'audio.merge':
+      case 'video.merge':
         return 'Fusionner';
       case 'video.compress':
         return 'Compresser';
@@ -245,6 +263,12 @@
         return 'Extraire Frames';
       case 'video.extract_audio':
         return 'Extraire Audio';
+      case 'video.mute':
+        return 'Supprimer Audio';
+      case 'video.enhance':
+        return 'Améliorer Vidéo';
+      case 'video.subtitles':
+        return 'Extraire Sous-titres';
       default:
         return 'Valider et exécuter';
     }
@@ -345,6 +369,30 @@
         summary: `Résolution cible ${estW}×${cfg.targetHeight} px (${cfg.codec.toUpperCase()}) · ${effDur.toFixed(1)}s`,
         note: null as string | null,
         warn: srcH > 0 && cfg.targetHeight > srcH,
+      };
+    }
+    if (cfg.operation === 'mute') {
+      return {
+        headline: `${fmtBytes(baseBytes)} (flux vidéo copié sans perte)`,
+        summary: `Suppression audio instantanée (-c:v copy -an) · ${effDur.toFixed(1)}s`,
+        note: 'Aucune ré-encodage vidéo : rapide et poids légèrement réduit.',
+        warn: false,
+      };
+    }
+    if (cfg.operation === 'subtitles') {
+      return {
+        headline: 'Fichier sous-titres texte',
+        summary: `Extraction piste 0:s:0 vers ${subFormat.toUpperCase()}`,
+        note: null as string | null,
+        warn: false,
+      };
+    }
+    if (cfg.operation === 'enhance') {
+      return {
+        headline: `~${fmtBytes(baseBytes * 0.85)}`,
+        summary: `Désentrelacement yadif · Débruitage · Normalisation audio EBU R128 (${cfg.codec.toUpperCase()})`,
+        note: 'Traitement qualitatif complet avec encodage matériel si disponible.',
+        warn: false,
       };
     }
     if (cfg.operation === 'trim') {
@@ -500,6 +548,9 @@
             volumeFactor: effectiveAudioOp === 'effects' || effectiveAudioOp === 'volume' ? volumeFactor : null,
             speedFactor: effectiveAudioOp === 'effects' ? speedFactor : null,
             reverse: effectiveAudioOp === 'effects' ? reverseAudio : null,
+            normalize: effectiveAudioOp === 'effects' ? normalizeAudio : null,
+            fadeInSec: effectiveAudioOp === 'effects' && fadeInSec > 0 ? fadeInSec : null,
+            fadeOutSec: effectiveAudioOp === 'effects' && fadeOutSec > 0 ? fadeOutSec : null,
           },
           useReplace,
           tool.id
@@ -508,6 +559,32 @@
         resultText = useReplace
           ? `Fichier remplacé directement → ${res}`
           : `Piste exportée → ${res}`;
+      } else if (effectiveVideoOp === 'merge') {
+        if (files.length < 2) {
+          appStore.notify('warning', 'Sélectionnez au moins 2 vidéos à fusionner');
+          return;
+        }
+        const ext = videoFormat;
+        const out = await save({
+          defaultPath: `videos_fusionnees.${ext}`,
+          filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+        });
+        if (!out) return;
+        const mergedPath = await api.videoMerge(
+          files,
+          out,
+          {
+            operation: 'merge',
+            outputFormat: ext,
+            codec,
+            hwMode,
+            fastTrim,
+            targetHeight: compressHeight,
+          },
+          tool.id
+        );
+        lastOutputPath = mergedPath;
+        resultText = `${files.length} vidéos fusionnées → ${mergedPath}`;
       } else if (files.length > 1) {
         const tasks: VideoBatchTask[] = files.map((f) => {
           const cfg = autoSyncAll
@@ -520,7 +597,9 @@
                 ? 'mp3'
                 : cfg.operation === 'frames'
                   ? 'png'
-                  : cfg.outputFormat;
+                  : cfg.operation === 'subtitles'
+                    ? subFormat
+                    : cfg.outputFormat;
           return {
             input: f,
             replaceOriginal: cfg.replaceOriginal && cfg.operation !== 'frames',
@@ -593,7 +672,9 @@
               ? 'gif'
               : effectiveVideoOp === 'extract_audio'
                 ? 'mp3'
-                : videoFormat;
+                : effectiveVideoOp === 'subtitles'
+                  ? subFormat
+                  : videoFormat;
           let out: string | null = null;
           if (!useReplace) {
             out = await save({
@@ -786,6 +867,18 @@
               <span>Vitesse de lecture ({speedFactor.toFixed(2)}×)</span>
               <input type="range" min="0.5" max="2.0" step="0.05" bind:value={speedFactor} />
             </label>
+            <label class="field">
+              <span>Fondu entrée (s)</span>
+              <input class="input tabular-nums" type="number" min="0" max="15" step="0.5" bind:value={fadeInSec} />
+            </label>
+            <label class="field">
+              <span>Fondu sortie (s)</span>
+              <input class="input tabular-nums" type="number" min="0" max="15" step="0.5" bind:value={fadeOutSec} />
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={normalizeAudio} />
+              <span>Normaliser le volume (EBU R128)</span>
+            </label>
             <label class="check">
               <input type="checkbox" bind:checked={reverseAudio} />
               <span>Inverser le sens de l’audio (areverse)</span>
@@ -793,7 +886,7 @@
           {/if}
         </div>
       {:else}
-        {#if files.length > 1}
+        {#if files.length > 1 && effectiveVideoOp !== 'merge'}
           <div class="multi-bar">
             <div class="multi-head">
               <strong>Mode Multi-Vidéos ({files.length} vidéos sélectionnées)</strong>
@@ -824,14 +917,28 @@
                 <option value="convert">Convertir le conteneur</option>
                 <option value="trim">Découper (plage temporelle)</option>
                 <option value="resize">Redimensionner (720p / 1080p)</option>
+                <option value="enhance">Améliorer & Stabiliser (yadif + R128)</option>
+                <option value="mute">Supprimer piste audio (-an)</option>
+                <option value="merge">Fusionner plusieurs vidéos</option>
                 <option value="gif">Créer un GIF</option>
                 <option value="frames">Extraire Frames (PNG)</option>
                 <option value="extract_audio">Extraire Audio (MP3)</option>
+                <option value="subtitles">Extraire Sous-titres (SRT/VTT)</option>
               </select>
             </label>
           {/if}
 
-          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'convert' || effectiveVideoOp === 'resize' || (effectiveVideoOp === 'trim' && !fastTrim)}
+          {#if effectiveVideoOp === 'subtitles'}
+            <label class="field">
+              <span>Format sous-titres</span>
+              <select class="select" bind:value={subFormat}>
+                <option value="srt">SubRip (.srt)</option>
+                <option value="vtt">WebVTT (.vtt)</option>
+              </select>
+            </label>
+          {/if}
+
+          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'convert' || effectiveVideoOp === 'resize' || effectiveVideoOp === 'enhance' || effectiveVideoOp === 'merge' || (effectiveVideoOp === 'trim' && !fastTrim)}
             <label class="field">
               <span>Format de sortie</span>
               <select class="select" bind:value={videoFormat}>
@@ -843,7 +950,7 @@
             </label>
           {/if}
 
-          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'resize'}
+          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'resize' || effectiveVideoOp === 'enhance' || effectiveVideoOp === 'merge'}
             <label class="field">
               <span>Codec vidéo</span>
               <select class="select" bind:value={codec}>
@@ -879,6 +986,17 @@
             <label class="field">
               <span>Qualité CRF ({crf} — 26 recommandé)</span>
               <input type="range" min="16" max="38" bind:value={crf} />
+            </label>
+          {/if}
+
+          {#if effectiveVideoOp === 'trim' || effectiveVideoOp === 'merge'}
+            <label class="check">
+              <input type="checkbox" bind:checked={fastTrim} />
+              <span>
+                {effectiveVideoOp === 'merge'
+                  ? 'Fusion rapide sans ré-encodage si compatible (-c copy)'
+                  : 'Coupe instantanée sans ré-encodage (-c copy)'}
+              </span>
             </label>
           {/if}
 

@@ -69,6 +69,38 @@ export const toolGuides: Record<string, ToolGuide> = {
     ],
     tips: ['Pratique pour isoler la voix d’une conférence ou d’un enregistrement.'],
   },
+  'video.merge': {
+    what: 'Assemble plusieurs vidéos à la suite en flux direct sans perte (ou ré-encodage GPU unifié si formats mixtes).',
+    steps: [
+      'Ajoutez 2 vidéos ou plus et ordonnez-les avec ↑ / ↓.',
+      'Laissez le flux direct activé si elles proviennent de la même source, sinon passez en ré-encodage unifié.',
+    ],
+    tips: ['Le flux direct assemble 2 Go de vidéo en quelques secondes.'],
+  },
+  'video.mute': {
+    what: 'Supprime instantanément la piste audio d’une ou plusieurs vidéos sans toucher à l’image (-c:v copy -an).',
+    steps: [
+      'Déposez vos vidéos (une ou plusieurs).',
+      'Cliquez sur Valider : la piste sonore est retirée sans aucune perte de qualité visuelle.',
+    ],
+    tips: ['Traitement quasi instantané grâce à la copie directe du flux vidéo.'],
+  },
+  'video.enhance': {
+    what: 'Désentrelace (yadif), réduit le grain léger et normalise automatiquement le volume audio (EBU R128) avec GPU.',
+    steps: [
+      'Importez vos vidéos à améliorer.',
+      'Choisissez le codec (H.264/HEVC) et l’accélération GPU puis lancez.',
+    ],
+    tips: ['Idéal pour nettoyer des captures d’écran anciennes ou harmoniser le volume sonore.'],
+  },
+  'video.subtitles': {
+    what: 'Extrait la piste de sous-titres embarquée dans un fichier MKV ou MP4 vers un fichier texte SRT ou WebVTT.',
+    steps: [
+      'Importez vos vidéos contenant des sous-titres.',
+      'Sélectionnez SRT ou WebVTT puis validez.',
+    ],
+    tips: ['Compatible multi-vidéos en parallèle.'],
+  },
 
   // Audio
   'audio.convert': {
@@ -211,6 +243,14 @@ export const toolGuides: Record<string, ToolGuide> = {
       'Cliquez sur Extraire les images et choisissez le dossier cible.',
     ],
     tips: ['Conserve la qualité d’origine des images stockées dans le PDF.'],
+  },
+  'pdf.compare': {
+    what: 'Compare deux fichiers PDF page par page (texte + rendu visuel pixel par pixel) en 100% natif Rust.',
+    steps: [
+      'Sélectionnez le PDF A (référence) et le PDF B (comparé).',
+      'Cliquez sur Comparer pour obtenir le taux de similarité et les pages modifiées.',
+    ],
+    tips: ['Aucun logiciel externe requis — fonctionne hors-ligne via lopdf et hayro.'],
   },
 
   // Images

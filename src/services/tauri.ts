@@ -95,6 +95,10 @@ export interface AppSettings {
   libreofficePath: string | null;
   tectonicPath: string | null;
   tesseractPath: string | null;
+  ghostscriptPath?: string | null;
+  updateChannel?: 'stable' | 'nightly' | string;
+  updateRepo?: string;
+  autoCheckUpdates?: boolean;
 }
 
 export interface EngineProbe {
@@ -103,8 +107,72 @@ export interface EngineProbe {
   available: boolean;
   path: string | null;
   version: string | null;
+  updateAvailable: string | null;
+  installMethod: string;
+  isOptional: boolean;
   requiredFor: string;
   installHint: string;
+}
+
+export interface EngineDetectItem {
+  id: string;
+  name: string;
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  source: string;
+}
+
+export interface EngineAutoDetectReport {
+  settings: AppSettings;
+  items: EngineDetectItem[];
+  foundCount: number;
+  missingCount: number;
+}
+
+export interface EngineInstallResult {
+  engineId: string;
+  action: string;
+  success: boolean;
+  methodUsed: string;
+  message: string;
+  detectedPath: string | null;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  channel: string;
+  repo: string;
+  updateAvailable: boolean;
+  latestTag: string | null;
+  latestName: string | null;
+  isPrerelease: boolean;
+  publishedAt: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSizeBytes: number;
+  statusMessage: string;
+}
+
+export interface PdfComparePageDiff {
+  pageNum: number;
+  visualSimilarityPct: number;
+  textChanged: boolean;
+  leftChars: number;
+  rightChars: number;
+  note: string;
+}
+
+export interface PdfCompareReport {
+  leftPages: number;
+  rightPages: number;
+  identicalPages: number;
+  changedPages: number;
+  overallSimilarityPct: number;
+  summary: string;
+  pages: PdfComparePageDiff[];
 }
 
 export interface SystemDiagnostics {
@@ -320,6 +388,9 @@ export interface AudioOptions {
   volumeFactor?: number | null;
   speedFactor?: number | null;
   reverse?: boolean | null;
+  normalize?: boolean | null;
+  fadeInSec?: number | null;
+  fadeOutSec?: number | null;
 }
 
 export interface VideoOptions {
@@ -383,6 +454,13 @@ export interface BatchOptions {
   speedPreset?: string | null;
   targetHeight?: number | null;
   bitrateKbps?: number | null;
+  rotateDeg?: number | null;
+  filter?: string | null;
+  tolerance?: number | null;
+  watermarkText?: string | null;
+  pageNumbers?: boolean | null;
+  password?: string | null;
+  normalize?: boolean | null;
 }
 
 export interface BatchItemResult {
@@ -457,6 +535,15 @@ export const api = {
   saveSettings: (newSettings: AppSettings) =>
     invoke<AppSettings>('save_settings', { newSettings }),
   getDiagnostics: () => invoke<SystemDiagnostics>('get_diagnostics'),
+  getDiagnosticsWithUpdates: () => invoke<SystemDiagnostics>('get_diagnostics_with_updates'),
+  autoDetectEngines: (applyToSettings = true) =>
+    invoke<EngineAutoDetectReport>('auto_detect_engines', { applyToSettings }),
+  installExternalEngine: (engineId: string, upgrade = false) =>
+    invoke<EngineInstallResult>('install_external_engine', { engineId, upgrade }),
+  checkAppUpdate: (channelOverride?: string | null, repoOverride?: string | null) =>
+    invoke<AppUpdateInfo>('check_app_update', { channelOverride, repoOverride }),
+  installAppUpdate: (assetUrl: string, assetName: string) =>
+    invoke<string>('install_app_update', { assetUrl, assetName }),
   listJobs: (limit?: number) => invoke<JobRecord[]>('list_jobs', { limit }),
   cancelJob: (jobId: string) => invoke<boolean>('cancel_job', { jobId }),
   cleanTempDir: () => invoke<number>('clean_temp_dir'),
@@ -510,6 +597,8 @@ export const api = {
     }),
   pdfEstimate: (inputs: string[], toolId: string, dpi?: number, format?: string) =>
     invoke<PdfEstimate>('pdf_estimate', { inputs, toolId, dpi, format }),
+  pdfCompare: (leftInput: string, rightInput: string) =>
+    invoke<PdfCompareReport>('pdf_compare', { leftInput, rightInput }),
   pdfProtect: (
     input: string,
     outputPath: string | null,
@@ -693,6 +782,8 @@ export const api = {
     parallelism = 2,
     toolId?: string
   ) => invoke<VideoBatchReport>('video_process_batch', { tasks, outputDir, parallelism, toolId }),
+  videoMerge: (inputs: string[], outputPath: string, options: VideoOptions, toolId?: string) =>
+    invoke<string>('video_merge', { inputs, outputPath, toolId, options }),
 
   // Phase 6: Office
   officeGetStatus: () => invoke<OfficeEnginesStatus>('office_get_status'),

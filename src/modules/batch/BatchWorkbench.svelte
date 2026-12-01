@@ -14,8 +14,24 @@
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, AlertTriangle, FolderOpen } from 'lucide-svelte';
 
+  type BatchMode =
+    | 'video_compress'
+    | 'video_mute'
+    | 'video_enhance'
+    | 'video_extract_audio'
+    | 'pdf_compress'
+    | 'pdf_watermark'
+    | 'pdf_protect'
+    | 'pdf_export_text'
+    | 'image_convert'
+    | 'image_resize'
+    | 'image_filters'
+    | 'image_remove_bg'
+    | 'audio_convert'
+    | 'office_to_pdf';
+
   let tool = $derived(appStore.activeToolDescriptor);
-  let mode = $state<'pdf_compress' | 'image_convert' | 'video_compress' | 'audio_convert'>('video_compress');
+  let mode = $state<BatchMode>('video_compress');
   let files = $state<string[]>([]);
   let replaceOriginal = $state(false);
   let busy = $state(false);
@@ -32,6 +48,13 @@
   let speedPreset = $state('auto');
   let targetHeight = $state<number | null>(null);
   let bitrateKbps = $state(192);
+  let rotateDeg = $state<number>(0);
+  let filterName = $state('grayscale');
+  let tolerance = $state(28);
+  let watermarkText = $state('CONFIDENTIEL');
+  let pageNumbers = $state(true);
+  let protectPassword = $state('');
+  let normalizeAudio = $state(false);
 
   onMount(async () => {
     try {
@@ -41,28 +64,78 @@
     }
   });
 
-  const modeConfig = {
+  const modeConfig: Record<BatchMode, { label: string; exts: string[]; defaultFmt: string }> = {
     video_compress: {
-      label: 'Compresser plusieurs vidéos (Rapide GPU/CPU)',
+      label: 'Compresser vidéos (GPU NVENC/AMF + 720p max)',
       exts: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v'],
       defaultFmt: 'mp4',
     },
-    pdf_compress: {
-      label: 'Compresser plusieurs PDF',
-      exts: ['pdf'],
-      defaultFmt: 'pdf',
+    video_mute: {
+      label: 'Supprimer audio des vidéos (-c:v copy -an)',
+      exts: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v'],
+      defaultFmt: 'mp4',
     },
-    image_convert: {
-      label: 'Convertir / Compresser plusieurs images',
-      exts: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'],
-      defaultFmt: 'webp',
+    video_enhance: {
+      label: 'Améliorer & normaliser vidéos (yadif + R128)',
+      exts: ['mp4', 'mkv', 'mov', 'avi', 'm4v'],
+      defaultFmt: 'mp4',
+    },
+    video_extract_audio: {
+      label: 'Extraire piste audio MP3 de plusieurs vidéos',
+      exts: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v'],
+      defaultFmt: 'mp3',
     },
     audio_convert: {
-      label: 'Convertir plusieurs pistes audio',
+      label: 'Convertir & normaliser pistes audio',
       exts: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'opus', 'm4a', 'mp4', 'mkv'],
       defaultFmt: 'mp3',
     },
-  } as const;
+    pdf_compress: {
+      label: 'Compresser plusieurs PDF (natif Rust)',
+      exts: ['pdf'],
+      defaultFmt: 'pdf',
+    },
+    pdf_watermark: {
+      label: 'Filigraner / Numéroter plusieurs PDF (natif Rust)',
+      exts: ['pdf'],
+      defaultFmt: 'pdf',
+    },
+    pdf_protect: {
+      label: 'Chiffrer plusieurs PDF en AES-128 (natif Rust)',
+      exts: ['pdf'],
+      defaultFmt: 'pdf',
+    },
+    pdf_export_text: {
+      label: 'Exporter texte de plusieurs PDF (TXT/MD/HTML)',
+      exts: ['pdf'],
+      defaultFmt: 'txt',
+    },
+    image_convert: {
+      label: 'Convertir / Compresser images (natif Rust)',
+      exts: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'],
+      defaultFmt: 'webp',
+    },
+    image_resize: {
+      label: 'Redimensionner & Pivoter images (Lanczos3)',
+      exts: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'],
+      defaultFmt: 'png',
+    },
+    image_filters: {
+      label: 'Filtres photo en série (N&B, Sépia, Netteté)',
+      exts: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'],
+      defaultFmt: 'jpg',
+    },
+    image_remove_bg: {
+      label: 'Détourer le fond en PNG transparent (BFS Rust)',
+      exts: ['png', 'jpg', 'jpeg', 'webp', 'bmp'],
+      defaultFmt: 'png',
+    },
+    office_to_pdf: {
+      label: 'Office / Markdown / CSV / DOCX → PDF',
+      exts: ['md', 'txt', 'csv', 'docx', 'doc', 'odt', 'xlsx', 'xls', 'pptx'],
+      defaultFmt: 'pdf',
+    },
+  };
 
   function onModeChange() {
     files = [];
@@ -81,6 +154,10 @@
       appStore.notify('warning', 'Ajoutez au moins un fichier dans la file');
       return;
     }
+    if (mode === 'pdf_protect' && !protectPassword.trim()) {
+      appStore.notify('warning', 'Saisissez un mot de passe pour protéger les PDF');
+      return;
+    }
     let outDir: string | null = null;
     if (!replaceOriginal) {
       const picked = await open({ directory: true, multiple: false });
@@ -90,17 +167,25 @@
 
     busy = true;
     report = null;
+    const isVidEncoded = mode === 'video_compress' || mode === 'video_enhance';
     try {
       const res = await api.batchRun(mode, files, outDir, replaceOriginal, {
         format,
         quality,
         maxWidth: maxWidth || null,
         crf,
-        codec: mode === 'video_compress' ? codec : null,
-        hwMode: mode === 'video_compress' ? hwMode : null,
+        codec: isVidEncoded ? codec : null,
+        hwMode: isVidEncoded ? hwMode : null,
         speedPreset,
-        targetHeight: mode === 'video_compress' ? targetHeight : null,
+        targetHeight: isVidEncoded ? targetHeight : null,
         bitrateKbps,
+        rotateDeg: mode === 'image_resize' && rotateDeg > 0 ? rotateDeg : null,
+        filter: mode === 'image_filters' ? filterName : null,
+        tolerance: mode === 'image_remove_bg' ? tolerance : null,
+        watermarkText: mode === 'pdf_watermark' ? watermarkText : null,
+        pageNumbers: mode === 'pdf_watermark' ? pageNumbers : null,
+        password: mode === 'pdf_protect' ? protectPassword : null,
+        normalize: mode === 'audio_convert' ? normalizeAudio : null,
       });
       report = res;
       appStore.notify(
@@ -142,16 +227,36 @@
     <div class="panel wb-card">
       <div class="opt-grid">
         <label class="field">
-          <span>Opération du lot</span>
+          <span>Opération du lot (14 modes)</span>
           <select class="select" bind:value={mode} onchange={onModeChange}>
-            <option value="video_compress">{modeConfig.video_compress.label}</option>
-            <option value="pdf_compress">{modeConfig.pdf_compress.label}</option>
-            <option value="image_convert">{modeConfig.image_convert.label}</option>
-            <option value="audio_convert">{modeConfig.audio_convert.label}</option>
+            <optgroup label="Vidéo (FFmpeg GPU / Copie directe)">
+              <option value="video_compress">{modeConfig.video_compress.label}</option>
+              <option value="video_mute">{modeConfig.video_mute.label}</option>
+              <option value="video_enhance">{modeConfig.video_enhance.label}</option>
+              <option value="video_extract_audio">{modeConfig.video_extract_audio.label}</option>
+            </optgroup>
+            <optgroup label="Audio (FFmpeg)">
+              <option value="audio_convert">{modeConfig.audio_convert.label}</option>
+            </optgroup>
+            <optgroup label="PDF (100% Natif Rust — 0 moteur externe)">
+              <option value="pdf_compress">{modeConfig.pdf_compress.label}</option>
+              <option value="pdf_watermark">{modeConfig.pdf_watermark.label}</option>
+              <option value="pdf_protect">{modeConfig.pdf_protect.label}</option>
+              <option value="pdf_export_text">{modeConfig.pdf_export_text.label}</option>
+            </optgroup>
+            <optgroup label="Images (100% Natif Rust — 0 moteur externe)">
+              <option value="image_convert">{modeConfig.image_convert.label}</option>
+              <option value="image_resize">{modeConfig.image_resize.label}</option>
+              <option value="image_filters">{modeConfig.image_filters.label}</option>
+              <option value="image_remove_bg">{modeConfig.image_remove_bg.label}</option>
+            </optgroup>
+            <optgroup label="Office & Documents (Rust prioritaire)">
+              <option value="office_to_pdf">{modeConfig.office_to_pdf.label}</option>
+            </optgroup>
           </select>
         </label>
 
-        {#if mode === 'video_compress'}
+        {#if mode === 'video_compress' || mode === 'video_enhance'}
           <label class="field">
             <span>Format de sortie</span>
             <select class="select" bind:value={format}>
@@ -178,14 +283,6 @@
             </select>
           </label>
           <label class="field">
-            <span>Vitesse CPU (repli)</span>
-            <select class="select" bind:value={speedPreset}>
-              <option value="auto">Veryfast (Rapide)</option>
-              <option value="ultrafast">Ultrafast (Max)</option>
-              <option value="balanced">Fast (Équilibré)</option>
-            </select>
-          </label>
-          <label class="field">
             <span>Résolution max</span>
             <select class="select" bind:value={targetHeight}>
               <option value={null}>Conserver l’origine</option>
@@ -199,24 +296,80 @@
             <span>Compression CRF ({crf})</span>
             <input type="range" min="18" max="36" bind:value={crf} />
           </label>
-        {:else if mode === 'image_convert'}
+        {:else if mode === 'image_convert' || mode === 'image_resize' || mode === 'image_filters'}
           <label class="field">
             <span>Format cible</span>
             <select class="select" bind:value={format}>
               <option value="webp">WebP</option>
               <option value="jpg">JPEG</option>
               <option value="png">PNG</option>
+              <option value="bmp">BMP</option>
+              <option value="tiff">TIFF</option>
             </select>
           </label>
           <label class="field">
             <span>Qualité ({quality}%)</span>
             <input type="range" min="20" max="100" bind:value={quality} />
           </label>
+          {#if mode === 'image_resize' || mode === 'image_convert'}
+            <label class="field">
+              <span>Largeur max (px, vide = garder)</span>
+              <input class="input tabular-nums" type="number" min="64" bind:value={maxWidth} />
+            </label>
+          {/if}
+          {#if mode === 'image_resize'}
+            <label class="field">
+              <span>Rotation</span>
+              <select class="select" bind:value={rotateDeg}>
+                <option value={0}>Aucune (0°)</option>
+                <option value={90}>90° horaire</option>
+                <option value={180}>180°</option>
+                <option value={270}>270°</option>
+              </select>
+            </label>
+          {/if}
+          {#if mode === 'image_filters'}
+            <label class="field">
+              <span>Filtre photo</span>
+              <select class="select" bind:value={filterName}>
+                <option value="grayscale">Niveaux de gris (N&B)</option>
+                <option value="sepia">Sépia</option>
+                <option value="invert">Négatif</option>
+                <option value="blur">Flou doux</option>
+                <option value="sharpen">Netteté renforcée</option>
+                <option value="contrast">Contraste +18%</option>
+              </select>
+            </label>
+          {/if}
+        {:else if mode === 'image_remove_bg'}
           <label class="field">
-            <span>Largeur max (px, vide = garder)</span>
-            <input class="input tabular-nums" type="number" min="64" bind:value={maxWidth} />
+            <span>Tolérance fond ({tolerance})</span>
+            <input type="range" min="5" max="80" bind:value={tolerance} />
           </label>
-        {:else if mode === 'audio_convert'}
+        {:else if mode === 'pdf_watermark'}
+          <label class="field">
+            <span>Texte filigrane</span>
+            <input class="input" type="text" placeholder="Ex: CONFIDENTIEL" bind:value={watermarkText} />
+          </label>
+          <label class="check">
+            <input type="checkbox" bind:checked={pageNumbers} />
+            <span>Ajouter les numéros de pages</span>
+          </label>
+        {:else if mode === 'pdf_protect'}
+          <label class="field">
+            <span>Mot de passe AES-128 commun</span>
+            <input class="input" type="password" placeholder="Mot de passe" bind:value={protectPassword} />
+          </label>
+        {:else if mode === 'pdf_export_text'}
+          <label class="field">
+            <span>Format d’export</span>
+            <select class="select" bind:value={format}>
+              <option value="txt">Texte brut (.txt)</option>
+              <option value="md">Markdown (.md)</option>
+              <option value="html">HTML (.html)</option>
+            </select>
+          </label>
+        {:else if mode === 'audio_convert' || mode === 'video_extract_audio'}
           <label class="field">
             <span>Format audio cible</span>
             <select class="select" bind:value={format}>
@@ -231,6 +384,12 @@
             <span>Bitrate (kbps)</span>
             <input class="input tabular-nums" type="number" min="64" max="320" bind:value={bitrateKbps} />
           </label>
+          {#if mode === 'audio_convert'}
+            <label class="check">
+              <input type="checkbox" bind:checked={normalizeAudio} />
+              <span>Normalisation EBU R128 (-16 LUFS)</span>
+            </label>
+          {/if}
         {/if}
       </div>
 

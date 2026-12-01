@@ -1,12 +1,14 @@
 use crate::errors::{AppError, AppResult};
 use crate::modules::office::{
-    convert_via_libreoffice, csv_to_pdf_native, markdown_to_pdf_native, office_status,
-    pdf_to_csv_native, pdf_to_docx_ocr, pdf_to_docx_text_native, pdf_to_docx_visual_native,
-    pdf_to_pdfa_gs, OfficeConversionResult, OfficeEnginesStatus,
+    convert_via_libreoffice, csv_to_pdf_native, docx_to_pdf_native, markdown_to_pdf_native,
+    office_status, pdf_to_csv_native, pdf_to_docx_ocr, pdf_to_docx_text_native,
+    pdf_to_docx_visual_native, pdf_to_pdfa_gs, OfficeConversionResult, OfficeEnginesStatus,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
-use crate::storage::{commit_output_replacing, sibling_output_path, TempWorkspace};
+use crate::storage::{
+    clean_display_path, commit_output_replacing, sibling_output_path, TempWorkspace,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -102,17 +104,26 @@ pub async fn office_convert(
     let in_clone = in_path.clone();
     let work_clone = work_out.clone();
     let mut res = tokio::task::spawn_blocking(move || match conversion.as_str() {
-        "csv_to_pdf"
-            if engine == "native"
-                || (engine == "auto" && !office_status(&settings).libreoffice_available) =>
-        {
-            csv_to_pdf_native(&in_clone, &work_clone)
-        }
+        "csv_to_pdf" if engine != "libreoffice" => csv_to_pdf_native(&in_clone, &work_clone),
         "csv_to_pdf" => convert_via_libreoffice(&in_clone, &work_clone, "pdf", &settings),
         "md_to_pdf" => markdown_to_pdf_native(&in_clone, &work_clone),
         "pdf_to_csv" => pdf_to_csv_native(&in_clone, &work_clone),
-        "pdf_to_pdfa" => pdf_to_pdfa_gs(&in_clone, &work_clone),
-        "word_to_pdf" | "excel_to_pdf" | "ppt_to_pdf" => {
+        "pdf_to_pdfa" => pdf_to_pdfa_gs(&in_clone, &work_clone, &settings),
+        "word_to_pdf" => {
+            let is_docx = in_clone
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("docx"))
+                .unwrap_or(false);
+            if engine == "native"
+                || (engine == "auto" && is_docx && !office_status(&settings).libreoffice_available)
+            {
+                docx_to_pdf_native(&in_clone, &work_clone)
+            } else {
+                convert_via_libreoffice(&in_clone, &work_clone, "pdf", &settings)
+            }
+        }
+        "excel_to_pdf" | "ppt_to_pdf" => {
             convert_via_libreoffice(&in_clone, &work_clone, "pdf", &settings)
         }
         "pdf_to_word" => match engine.as_str() {
@@ -121,11 +132,8 @@ pub async fn office_convert(
             "ocr" => pdf_to_docx_ocr(&in_clone, &work_clone, &settings),
             "libreoffice" => convert_via_libreoffice(&in_clone, &work_clone, "docx", &settings),
             _ => {
-                if office_status(&settings).libreoffice_available {
-                    convert_via_libreoffice(&in_clone, &work_clone, "docx", &settings)
-                } else {
-                    pdf_to_docx_text_native(&in_clone, &work_clone)
-                }
+                // Prefer native Rust first when minimizing external dependencies; LibreOffice if explicitly requested
+                pdf_to_docx_text_native(&in_clone, &work_clone)
             }
         },
         "pdf_to_ppt" => convert_via_libreoffice(&in_clone, &work_clone, "pptx", &settings),
@@ -140,8 +148,8 @@ pub async fn office_convert(
     if replace {
         let final_bytes = commit_output_replacing(&work_out, &in_path, &final_out, true)?;
         res.output_bytes = final_bytes;
-        res.output_path = final_out.to_string_lossy().to_string();
     }
+    res.output_path = clean_display_path(&final_out);
 
     let name = PathBuf::from(&res.output_path)
         .file_name()

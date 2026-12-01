@@ -7,6 +7,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use image::{ImageFormat, RgbaImage};
 use lopdf::{dictionary, Document, Object, Stream};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -232,6 +233,171 @@ pub fn render_page_preview_base64(
 
     let b64 = encode_base64(&png_bytes.into_inner());
     Ok((total, format!("data:image/png;base64,{b64}")))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfComparePageDiff {
+    pub page_num: u32,
+    pub visual_similarity_pct: f64,
+    pub text_changed: bool,
+    pub left_chars: usize,
+    pub right_chars: usize,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCompareReport {
+    pub left_pages: u32,
+    pub right_pages: u32,
+    pub identical_pages: usize,
+    pub changed_pages: usize,
+    pub overall_similarity_pct: f64,
+    pub summary: String,
+    pub pages: Vec<PdfComparePageDiff>,
+}
+
+/// Compares two PDF documents purely in Rust using `lopdf` text inspection + `hayro` pixel comparison.
+pub fn compare_pdfs(left_path: &Path, right_path: &Path) -> AppResult<PdfCompareReport> {
+    let left_bytes = std::fs::read(left_path)?;
+    let right_bytes = std::fs::read(right_path)?;
+    let left_pdf = Pdf::new(Arc::new(left_bytes))
+        .map_err(|_| AppError::Processing("PDF A illisible".into()))?;
+    let right_pdf = Pdf::new(Arc::new(right_bytes))
+        .map_err(|_| AppError::Processing("PDF B illisible".into()))?;
+
+    let left_doc = super::load_pdf(left_path).ok();
+    let right_doc = super::load_pdf(right_path).ok();
+
+    let left_pages = left_pdf.pages().len() as u32;
+    let right_pages = right_pdf.pages().len() as u32;
+    let max_pages = left_pages.max(right_pages);
+
+    let cache_l = RenderCache::new();
+    let cache_r = RenderCache::new();
+    let interp = InterpreterSettings::default();
+    let render_set = RenderSettings::default();
+    let pix_set = PixmapSettings {
+        x_scale: 1.0,
+        y_scale: 1.0,
+        bg_color: WHITE,
+    };
+
+    let mut page_diffs = Vec::with_capacity(max_pages as usize);
+    let mut identical_pages = 0usize;
+    let mut sim_sum = 0.0f64;
+
+    for p in 1..=max_pages {
+        let idx = (p - 1) as usize;
+        if p > left_pages || p > right_pages {
+            page_diffs.push(PdfComparePageDiff {
+                page_num: p,
+                visual_similarity_pct: 0.0,
+                text_changed: true,
+                left_chars: 0,
+                right_chars: 0,
+                note: if p > left_pages {
+                    "Page présente uniquement dans le PDF B".into()
+                } else {
+                    "Page présente uniquement dans le PDF A".into()
+                },
+            });
+            continue;
+        }
+
+        let txt_l = left_doc
+            .as_ref()
+            .and_then(|d| d.extract_text(&[p]).ok())
+            .unwrap_or_default();
+        let txt_r = right_doc
+            .as_ref()
+            .and_then(|d| d.extract_text(&[p]).ok())
+            .unwrap_or_default();
+        let text_changed = txt_l.trim() != txt_r.trim();
+
+        let pix_l = render(
+            &left_pdf.pages()[idx],
+            &cache_l,
+            &interp,
+            &render_set,
+            &pix_set,
+        );
+        let pix_r = render(
+            &right_pdf.pages()[idx],
+            &cache_r,
+            &interp,
+            &render_set,
+            &pix_set,
+        );
+
+        let visual_sim = if pix_l.width() != pix_r.width() || pix_l.height() != pix_r.height() {
+            let area_a = (pix_l.width() as f64) * (pix_l.height() as f64);
+            let area_b = (pix_r.width() as f64) * (pix_r.height() as f64);
+            ((area_a.min(area_b) / area_a.max(area_b).max(1.0)) * 50.0).round()
+        } else {
+            let dl = pix_l.data();
+            let dr = pix_r.data();
+            let total_px = dl.len().min(dr.len()).max(1);
+            let mut matching = 0usize;
+            for (a, b) in dl.iter().zip(dr.iter()) {
+                let diff = (a.r as i16 - b.r as i16).abs()
+                    + (a.g as i16 - b.g as i16).abs()
+                    + (a.b as i16 - b.b as i16).abs();
+                if diff <= 18 {
+                    matching += 1;
+                }
+            }
+            ((matching as f64 / total_px as f64) * 100.0 * 10.0).round() / 10.0
+        };
+
+        let same = !text_changed && visual_sim >= 99.8;
+        if same {
+            identical_pages += 1;
+        }
+        sim_sum += visual_sim;
+
+        let note = if same {
+            "Identique".into()
+        } else if text_changed && visual_sim < 99.8 {
+            "Texte et rendu visuel modifiés".into()
+        } else if text_changed {
+            "Contenu texte modifié".into()
+        } else {
+            "Différence visuelle détectée".into()
+        };
+
+        page_diffs.push(PdfComparePageDiff {
+            page_num: p,
+            visual_similarity_pct: visual_sim,
+            text_changed,
+            left_chars: txt_l.chars().count(),
+            right_chars: txt_r.chars().count(),
+            note,
+        });
+    }
+
+    let changed_pages = (max_pages as usize).saturating_sub(identical_pages);
+    let overall_similarity_pct = if max_pages > 0 {
+        ((sim_sum / max_pages as f64) * 10.0).round() / 10.0
+    } else {
+        100.0
+    };
+    let summary = if changed_pages == 0 && left_pages == right_pages {
+        format!("Documents identiques sur les {max_pages} page(s) (100% natif Rust).")
+    } else {
+        format!("{changed_pages} page(s) différente(s) sur {max_pages} · similarité moyenne {overall_similarity_pct:.1}%")
+    };
+
+    Ok(PdfCompareReport {
+        left_pages,
+        right_pages,
+        identical_pages,
+        changed_pages,
+        overall_similarity_pct,
+        summary,
+        pages: page_diffs,
+    })
 }
 
 fn encode_base64(data: &[u8]) -> String {

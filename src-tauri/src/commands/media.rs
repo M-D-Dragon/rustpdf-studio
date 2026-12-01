@@ -1,8 +1,9 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::media::{
-    preview_video_compress, probe_gpu_capabilities, probe_media, process_audio, process_video,
-    AudioOptions, GpuMediaCapabilities, MediaInfo, VideoCompressSampleResult, VideoOptions,
+    merge_videos, preview_video_compress, probe_gpu_capabilities, probe_media, process_audio,
+    process_video, AudioOptions, GpuMediaCapabilities, MediaInfo, VideoCompressSampleResult,
+    VideoOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -464,6 +465,18 @@ pub async fn video_process_batch(
             "gif" => "gif".to_string(),
             "extract_audio" => "mp3".to_string(),
             "frames" => "png".to_string(),
+            "subtitles" => {
+                if t.options.output_format.eq_ignore_ascii_case("vtt") {
+                    "vtt".to_string()
+                } else {
+                    "srt".to_string()
+                }
+            }
+            "mute" => in_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp4")
+                .to_string(),
             _ => t.options.output_format.clone(),
         };
         let final_out = if t.options.operation == "frames" {
@@ -789,6 +802,126 @@ pub async fn video_process_batch(
         total_output_bytes,
         items,
     })
+}
+
+#[tauri::command]
+pub async fn video_merge(
+    inputs: Vec<String>,
+    output_path: String,
+    tool_id: Option<String>,
+    options: VideoOptions,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    if inputs.len() < 2 {
+        return Err(AppError::Validation(
+            "sélectionnez au moins 2 vidéos à fusionner".into(),
+        ));
+    }
+    let settings = state.current_settings();
+    let mut validated = Vec::with_capacity(inputs.len());
+    for raw in &inputs {
+        let p = PathValidator::validate_existing_file(raw, 0)?;
+        PathValidator::check_extension(&p, &["mp4", "mkv", "mov", "webm", "avi", "m4v"])?;
+        validated.push(p);
+    }
+    let final_out = PathValidator::validate_output_path(&output_path)?;
+    let tracked_tool = tool_id.unwrap_or_else(|| "video.merge".into());
+    let (job, token) = state.jobs.register_job(
+        &tracked_tool,
+        &format!("Fusion Vidéo ({} clips)", validated.len()),
+    );
+    let jobs = state.jobs.clone();
+    let _permit = jobs.acquire_slot().await;
+
+    jobs.update_progress(
+        Some(&app),
+        &job.id,
+        JobUpdate {
+            status: JobStatus::Running,
+            progress: 1,
+            message: "Préparation de la fusion vidéo...".into(),
+            output_path: None,
+            error_message: None,
+        },
+    );
+
+    let app_c = app.clone();
+    let job_id = job.id.clone();
+    let jobs_c = jobs.clone();
+    match merge_videos(
+        &validated,
+        &final_out,
+        &options,
+        &settings,
+        &token,
+        |pct, msg| {
+            jobs_c.update_progress(
+                Some(&app_c),
+                &job_id,
+                JobUpdate {
+                    status: JobStatus::Running,
+                    progress: pct,
+                    message: msg,
+                    output_path: None,
+                    error_message: None,
+                },
+            );
+        },
+    )
+    .await
+    {
+        Ok(bytes) => {
+            let out_str = clean_display_path(&final_out);
+            jobs.update_progress(
+                Some(&app),
+                &job.id,
+                JobUpdate {
+                    status: JobStatus::Completed,
+                    progress: 100,
+                    message: "Vidéos fusionnées".into(),
+                    output_path: Some(out_str.clone()),
+                    error_message: None,
+                },
+            );
+            let name = final_out
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("video")
+                .to_string();
+            let _ = state
+                .db
+                .record_recent_file(&name, &out_str, &tracked_tool, bytes);
+            Ok(out_str)
+        }
+        Err(err) => {
+            let cancelled = matches!(err, AppError::Cancelled);
+            jobs.update_progress(
+                Some(&app),
+                &job.id,
+                JobUpdate {
+                    status: if cancelled {
+                        JobStatus::Cancelled
+                    } else {
+                        JobStatus::Failed
+                    },
+                    progress: 0,
+                    message: if cancelled {
+                        "Annulé par l'utilisateur".into()
+                    } else {
+                        "Échec".into()
+                    },
+                    output_path: None,
+                    error_message: if cancelled {
+                        None
+                    } else {
+                        Some(err.to_string())
+                    },
+                },
+            );
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]

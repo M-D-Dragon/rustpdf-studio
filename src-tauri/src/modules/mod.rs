@@ -76,7 +76,11 @@ impl ModuleRegistry {
             &["soffice", "libreoffice"],
         )
         .is_some();
-        let has_gs = resolve_binary(None, &["gs", "gswin64c", "gswin32c"]).is_some();
+        let has_gs = resolve_binary(
+            settings.ghostscript_path.as_deref(),
+            &["gs", "gswin64c", "gswin32c"],
+        )
+        .is_some();
         let has_latex = resolve_binary(settings.tectonic_path.as_deref(), &["tectonic"]).is_some()
             || resolve_binary(None, &["pdflatex", "xelatex"]).is_some();
         let has_tesseract =
@@ -282,6 +286,54 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             description: "Récupérez proprement la bande son en MP3 depuis vos vidéos.",
             category: Video,
             icon: "AudioLines",
+            dependencies: &["FFmpeg"],
+            backend_commands: &["video_process", "video_process_batch"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
+        desc(DescSpec {
+            id: "video.merge",
+            name: "Fusionner Vidéos",
+            description: "Assemblez plusieurs vidéos en une seule (flux direct sans perte ou GPU unifié).",
+            category: Video,
+            icon: "Combine",
+            dependencies: &["FFmpeg"],
+            backend_commands: &["video_merge"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
+        desc(DescSpec {
+            id: "video.mute",
+            name: "Supprimer Audio d'une Vidéo",
+            description: "Retirez instantanément la piste audio sans ré-encoder la vidéo (-c:v copy -an).",
+            category: Video,
+            icon: "VolumeX",
+            dependencies: &["FFmpeg"],
+            backend_commands: &["video_process", "video_process_batch"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
+        desc(DescSpec {
+            id: "video.enhance",
+            name: "Améliorer & Stabiliser Vidéo",
+            description: "Désentrelacement yadif, débruitage léger et normalisation audio EBU R128.",
+            category: Video,
+            icon: "Sparkles",
+            dependencies: &["FFmpeg + GPU"],
+            backend_commands: &["video_process", "video_process_batch"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
+        desc(DescSpec {
+            id: "video.subtitles",
+            name: "Extraire Sous-titres",
+            description: "Extrayez les pistes de sous-titres embarquées au format SRT ou WebVTT.",
+            category: Video,
+            icon: "FileText",
             dependencies: &["FFmpeg"],
             backend_commands: &["video_process", "video_process_batch"],
             availability: Ready,
@@ -494,6 +546,18 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             availability_note: None,
             featured: false,
         }),
+        desc(DescSpec {
+            id: "pdf.compare",
+            name: "Comparer deux PDF",
+            description: "Différences texte & visuel page par page 100% natif Rust (0 moteur externe).",
+            category: Pdf,
+            icon: "GitCompare",
+            dependencies: &["lopdf + hayro (natif Rust)"],
+            backend_commands: &["pdf_compare"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
         // ---- IMAGES (cartes séparées par action) ----
         desc(DescSpec {
             id: "image.convert",
@@ -573,10 +637,10 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             id: "batch.queue",
             name: "Traitement par lots (Batch)",
             description:
-                "Traitez une série de PDF, images, vidéos 720p GPU ou pistes audio d'un coup.",
+                "Suite de lots complète : Vidéo (GPU/Mute/Fusion), Audio (Normalize), PDF (Compresser/Filigrane/AES/Texte), Images (WebP/Redim/Filtres/Détourage) et Office.",
             category: Batch,
             icon: "Layers",
-            dependencies: &["Natif Rust / FFmpeg GPU"],
+            dependencies: &["Natif Rust prioritaire / FFmpeg GPU"],
             backend_commands: &["batch_run"],
             availability: Ready,
             availability_note: None,

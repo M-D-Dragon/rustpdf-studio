@@ -1,8 +1,15 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
-use crate::modules::image::{process_image, ImageTransformOptions};
+use crate::modules::image::{process_image, remove_background_chroma, ImageTransformOptions};
 use crate::modules::media::{process_audio, process_video, AudioOptions, VideoOptions};
-use crate::modules::pdf::ops::compress_pdf;
+use crate::modules::office::{
+    convert_via_libreoffice, csv_to_pdf_native, docx_to_pdf_native, markdown_to_pdf_native,
+    office_status,
+};
+use crate::modules::pdf::inspect::export_pdf_text;
+use crate::modules::pdf::ops::{
+    compress_pdf, protect_pdf_with_permissions, stamp_pdf, StampOptions,
+};
 use crate::security::PathValidator;
 use crate::services::AppState;
 use crate::storage::{clean_display_path, sibling_output_path, StagingFile};
@@ -22,6 +29,20 @@ pub struct BatchOptions {
     pub speed_preset: Option<String>,
     pub target_height: Option<u32>,
     pub bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    pub rotate_deg: Option<u16>,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub tolerance: Option<f32>,
+    #[serde(default)]
+    pub watermark_text: Option<String>,
+    #[serde(default)]
+    pub page_numbers: Option<bool>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub normalize: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,7 +98,11 @@ pub async fn batch_run(
 
     let settings = state.current_settings();
     let max_mb = match mode.as_str() {
-        "video_compress" | "audio_convert" => 0,
+        "video_compress"
+        | "video_mute"
+        | "video_enhance"
+        | "video_extract_audio"
+        | "audio_convert" => 0,
         _ => settings.max_file_size_mb,
     };
 
@@ -85,16 +110,16 @@ pub async fn batch_run(
     for raw in &inputs {
         let p = PathValidator::validate_existing_file(raw, max_mb)?;
         match mode.as_str() {
-            "pdf_compress" => {
+            "pdf_compress" | "pdf_watermark" | "pdf_protect" | "pdf_export_text" => {
                 PathValidator::check_extension(&p, &["pdf"])?;
             }
-            "image_convert" => {
+            "image_convert" | "image_resize" | "image_filters" | "image_remove_bg" => {
                 PathValidator::check_extension(
                     &p,
                     &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
                 )?;
             }
-            "video_compress" => {
+            "video_compress" | "video_mute" | "video_enhance" | "video_extract_audio" => {
                 PathValidator::check_extension(&p, &["mp4", "mkv", "mov", "webm", "avi", "m4v"])?;
             }
             "audio_convert" => {
@@ -105,6 +130,15 @@ pub async fn batch_run(
                     ],
                 )?;
             }
+            "office_to_pdf" => {
+                PathValidator::check_extension(
+                    &p,
+                    &[
+                        "md", "txt", "csv", "docx", "doc", "odt", "xlsx", "xls", "ods", "pptx",
+                        "ppt", "odp",
+                    ],
+                )?;
+            }
             _ => {
                 return Err(AppError::Validation(format!(
                     "mode de traitement par lot inconnu : {mode}"
@@ -112,6 +146,19 @@ pub async fn batch_run(
             }
         }
         validated.push(p);
+    }
+
+    if mode == "pdf_protect"
+        && options
+            .password
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Err(AppError::Validation(
+            "saisissez un mot de passe pour protéger les PDF en lot".into(),
+        ));
     }
 
     let target_dir = if replace_original {
@@ -137,18 +184,24 @@ pub async fn batch_run(
     let mut total_out = 0u64;
 
     let out_ext = match mode.as_str() {
-        "pdf_compress" => "pdf".to_string(),
-        "image_convert" => options
+        "pdf_compress" | "pdf_watermark" | "pdf_protect" | "office_to_pdf" => "pdf".to_string(),
+        "pdf_export_text" => options
+            .format
+            .clone()
+            .unwrap_or_else(|| "txt".into())
+            .to_lowercase(),
+        "image_convert" | "image_resize" | "image_filters" => options
             .format
             .clone()
             .unwrap_or_else(|| "webp".into())
             .to_lowercase(),
-        "video_compress" => options
+        "image_remove_bg" => "png".to_string(),
+        "video_compress" | "video_mute" | "video_enhance" => options
             .format
             .clone()
             .unwrap_or_else(|| "mp4".into())
             .to_lowercase(),
-        "audio_convert" => options
+        "video_extract_audio" | "audio_convert" => options
             .format
             .clone()
             .unwrap_or_else(|| "mp3".into())
@@ -223,24 +276,89 @@ pub async fn batch_run(
                         .map_err(|e| AppError::Processing(e.to_string()))??;
                 Ok(rep.compressed_bytes)
             }
-            "image_convert" => {
+            "pdf_watermark" => {
                 let in_c = in_path.clone();
                 let out_c = work_out.clone();
+                let stamp_opts = StampOptions {
+                    page_numbers: options.page_numbers.unwrap_or(true),
+                    number_position: Some("bottom_center".into()),
+                    watermark_text: options
+                        .watermark_text
+                        .clone()
+                        .filter(|s| !s.trim().is_empty()),
+                    watermark_size: Some(40.0),
+                    custom_text: None,
+                    custom_x: None,
+                    custom_y: None,
+                    image_path: None,
+                    image_x: None,
+                    image_y: None,
+                    image_width: None,
+                    image_height: None,
+                };
+                let tok = token.clone();
+                tokio::task::spawn_blocking(move || {
+                    stamp_pdf(&in_c, &out_c, &stamp_opts, &tok, |_, _| {})
+                })
+                .await
+                .map_err(|e| AppError::Processing(e.to_string()))?
+            }
+            "pdf_protect" => {
+                let in_c = in_path.clone();
+                let out_c = work_out.clone();
+                let pwd = options.password.clone().unwrap_or_default();
+                tokio::task::spawn_blocking(move || {
+                    protect_pdf_with_permissions(&in_c, &out_c, &pwd, &pwd, true, true)
+                })
+                .await
+                .map_err(|e| AppError::Processing(e.to_string()))?
+            }
+            "pdf_export_text" => {
+                let in_c = in_path.clone();
+                let out_c = work_out.clone();
+                let fmt = out_ext.clone();
+                let (bytes, _) = tokio::task::spawn_blocking(move || {
+                    export_pdf_text(&in_c, &out_c, &fmt, "all")
+                })
+                .await
+                .map_err(|e| AppError::Processing(e.to_string()))??;
+                Ok(bytes)
+            }
+            "image_convert" | "image_resize" | "image_filters" => {
+                let in_c = in_path.clone();
+                let out_c = work_out.clone();
+                let is_filter = mode == "image_filters";
                 let img_opts = ImageTransformOptions {
                     output_format: out_ext.clone(),
                     quality: options.quality,
-                    resize_width: options.max_width,
+                    resize_width: if mode == "image_filters" {
+                        None
+                    } else {
+                        options.max_width
+                    },
                     resize_height: None,
                     keep_aspect: true,
                     crop: None,
-                    rotate_deg: None,
+                    rotate_deg: options.rotate_deg,
                     flip_horizontal: false,
                     flip_vertical: false,
-                    filter: None,
+                    filter: if is_filter {
+                        options.filter.clone().or_else(|| Some("grayscale".into()))
+                    } else {
+                        None
+                    },
                     brightness: 0,
-                    contrast: 0.0,
+                    contrast: if is_filter && options.filter.as_deref() == Some("contrast") {
+                        18.0
+                    } else {
+                        0.0
+                    },
                     saturation: 0.0,
-                    sharpen: 0.0,
+                    sharpen: if is_filter && options.filter.as_deref() == Some("sharpen") {
+                        1.5
+                    } else {
+                        0.0
+                    },
                 };
                 let info =
                     tokio::task::spawn_blocking(move || process_image(&in_c, &out_c, &img_opts))
@@ -248,9 +366,49 @@ pub async fn batch_run(
                         .map_err(|e| AppError::Processing(e.to_string()))??;
                 Ok(info.output_bytes)
             }
-            "video_compress" => {
+            "image_remove_bg" => {
+                let in_c = in_path.clone();
+                let out_c = work_out.clone();
+                let tol = options.tolerance.unwrap_or(28.0);
+                let info = tokio::task::spawn_blocking(move || {
+                    remove_background_chroma(&in_c, &out_c, tol)
+                })
+                .await
+                .map_err(|e| AppError::Processing(e.to_string()))??;
+                Ok(info.output_bytes)
+            }
+            "office_to_pdf" => {
+                let in_c = in_path.clone();
+                let out_c = work_out.clone();
+                let sets = settings.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let ext = in_c
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    match ext.as_str() {
+                        "csv" => csv_to_pdf_native(&in_c, &out_c),
+                        "md" | "txt" => markdown_to_pdf_native(&in_c, &out_c),
+                        "docx" if !office_status(&sets).libreoffice_available => {
+                            docx_to_pdf_native(&in_c, &out_c)
+                        }
+                        _ => convert_via_libreoffice(&in_c, &out_c, "pdf", &sets),
+                    }
+                })
+                .await
+                .map_err(|e| AppError::Processing(e.to_string()))??;
+                Ok(res.output_bytes)
+            }
+            "video_compress" | "video_mute" | "video_enhance" | "video_extract_audio" => {
+                let vid_op = match mode.as_str() {
+                    "video_mute" => "mute",
+                    "video_enhance" => "enhance",
+                    "video_extract_audio" => "extract_audio",
+                    _ => "compress",
+                };
                 let vid_opts = VideoOptions {
-                    operation: "compress".into(),
+                    operation: vid_op.into(),
                     output_format: out_ext.clone(),
                     crf: options.crf,
                     codec: options.codec.clone(),
@@ -295,7 +453,11 @@ pub async fn batch_run(
             }
             "audio_convert" => {
                 let aud_opts = AudioOptions {
-                    operation: "convert".into(),
+                    operation: if options.normalize.unwrap_or(false) {
+                        "normalize".into()
+                    } else {
+                        "convert".into()
+                    },
                     output_format: out_ext.clone(),
                     bitrate_kbps: options.bitrate_kbps,
                     start_sec: None,
@@ -303,6 +465,9 @@ pub async fn batch_run(
                     volume_factor: None,
                     speed_factor: None,
                     reverse: None,
+                    normalize: options.normalize,
+                    fade_in_sec: None,
+                    fade_out_sec: None,
                 };
                 process_audio(
                     std::slice::from_ref(in_path),

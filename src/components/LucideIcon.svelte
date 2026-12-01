@@ -10,6 +10,7 @@
     FileText,
     Film,
     FolderKanban,
+    GitCompare,
     ImageDown,
     Layers,
     LayoutGrid,
@@ -21,7 +22,9 @@
     Scissors,
     ShieldCheck,
     SlidersHorizontal,
+    Sparkles,
     Stamp,
+    VolumeX,
     Wrench,
   } from 'lucide-svelte';
 
@@ -44,12 +47,15 @@
     FileSpreadsheet,
     FileCode2,
     FolderKanban,
+    GitCompare,
     Lock,
     Eraser,
     PenTool,
     Scaling,
     Film,
     ShieldCheck,
+    Sparkles,
+    VolumeX,
   };
 
   let IconComponent = $derived(iconMap[name] ?? Wrench);

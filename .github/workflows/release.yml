@@ -1,0 +1,82 @@
+name: Release & Nightly
+
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    # Build nightly preview every day at 02:00 UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Canal de publication'
+        required: true
+        default: 'nightly'
+        type: choice
+        options:
+          - nightly
+          - stable
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Svelte & Rust tests
+        run: |
+          pnpm check
+          cd src-tauri
+          cargo test
+
+      - name: Build Tauri application & installers
+        run: pnpm tauri build
+
+      - name: Determine Release Tag & Channel
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            "tag=${{ github.ref_name }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "prerelease=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "title=RustPDF Studio ${{ github.ref_name }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            $d = Get-Date -Format "yyyyMMdd-HHmm"
+            $isNightly = ("${{ inputs.channel }}" -ne "stable")
+            $tag = if ($isNightly) { "nightly-$d" } else { "v0.7.2" }
+            $pre = if ($isNightly) { "true" } else { "false" }
+            $title = if ($isNightly) { "RustPDF Studio Nightly ($d)" } else { "RustPDF Studio $tag" }
+            "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "prerelease=$pre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe

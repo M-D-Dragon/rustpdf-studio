@@ -1,6 +1,11 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
-  import { api, formatBackendError, type AppSettings } from '$lib/services/tauri';
+  import {
+    api,
+    formatBackendError,
+    type AppSettings,
+    type EngineAutoDetectReport,
+  } from '$lib/services/tauri';
   import { open } from '@tauri-apps/plugin-dialog';
   import { onMount } from 'svelte';
   import {
@@ -12,17 +17,34 @@
     HardDrive,
     Cpu,
     FolderOpen,
+    Terminal,
+    Download,
+    Sparkles,
+    ArrowUpCircle,
+    ShieldCheck,
   } from 'lucide-svelte';
 
   let draft = $state<AppSettings | null>(null);
   let saving = $state(false);
   let cleaning = $state(false);
+  let detecting = $state(false);
+  let checkingUpdates = $state(false);
+  let installingAppUpdate = $state(false);
+  let checkingEngineUpdates = $state(false);
+  let busyEngineId = $state<string | null>(null);
+  let detectReport = $state<EngineAutoDetectReport | null>(null);
 
   onMount(async () => {
     if (!appStore.settings) {
       appStore.settings = await api.getSettings();
     }
-    draft = { ...appStore.settings };
+    draft = {
+      updateChannel: 'stable',
+      updateRepo: 'MohamedDaboub/rustpdf-studio',
+      autoCheckUpdates: true,
+      ghostscriptPath: null,
+      ...appStore.settings,
+    };
     await appStore.refreshDiagnostics();
   });
 
@@ -36,6 +58,97 @@
       appStore.notify('error', 'Erreur de sauvegarde', formatBackendError(err));
     } finally {
       saving = false;
+    }
+  }
+
+  async function detectViaTerminal() {
+    detecting = true;
+    try {
+      const rep = await api.autoDetectEngines(true);
+      detectReport = rep;
+      appStore.settings = rep.settings;
+      draft = { ...rep.settings };
+      await appStore.refreshDiagnostics();
+      appStore.notify(
+        rep.foundCount > 0 ? 'success' : 'info',
+        'Détection terminal terminée',
+        `${rep.foundCount} moteur(s) détecté(s), ${rep.missingCount} absent(s).`
+      );
+    } catch (err) {
+      appStore.notify('error', 'Détection impossible', formatBackendError(err));
+    } finally {
+      detecting = false;
+    }
+  }
+
+  async function refreshEngineUpdates() {
+    checkingEngineUpdates = true;
+    try {
+      appStore.diagnostics = await api.getDiagnosticsWithUpdates();
+      const updCount = appStore.diagnostics.engines.filter((e) => e.updateAvailable).length;
+      appStore.notify(
+        updCount > 0 ? 'info' : 'success',
+        'Vérification moteurs terminée',
+        updCount > 0
+          ? `${updCount} mise(s) à jour de moteur disponible(s).`
+          : 'Tous les moteurs détectés sont à jour.'
+      );
+    } catch (err) {
+      appStore.notify('error', 'Vérification moteurs impossible', formatBackendError(err));
+    } finally {
+      checkingEngineUpdates = false;
+    }
+  }
+
+  async function installOrUpgradeEngine(engineId: string, upgrade: boolean) {
+    busyEngineId = engineId;
+    try {
+      const res = await api.installExternalEngine(engineId, upgrade);
+      appStore.settings = await api.getSettings();
+      if (draft && appStore.settings) {
+        draft = { ...appStore.settings };
+      }
+      await appStore.refreshDiagnostics();
+      appStore.notify('success', upgrade ? 'Moteur mis à jour' : 'Moteur installé', res.message);
+    } catch (err) {
+      appStore.notify('error', 'Installation / mise à jour échouée', formatBackendError(err));
+    } finally {
+      busyEngineId = null;
+    }
+  }
+
+  async function checkUpdatesNow() {
+    if (!draft) return;
+    checkingUpdates = true;
+    try {
+      const info = await appStore.checkUpdates(draft.updateChannel, draft.updateRepo);
+      if (info) {
+        appStore.notify(
+          info.updateAvailable ? 'success' : 'info',
+          info.updateAvailable ? 'Mise à jour disponible' : 'Vérification terminée',
+          info.statusMessage
+        );
+      }
+    } finally {
+      checkingUpdates = false;
+    }
+  }
+
+  async function launchAppUpdate() {
+    const info = appStore.updateInfo;
+    if (!info?.assetUrl || !info?.assetName) return;
+    installingAppUpdate = true;
+    try {
+      const downloaded = await api.installAppUpdate(info.assetUrl, info.assetName);
+      appStore.notify(
+        'success',
+        'Installateur téléchargé et lancé',
+        `Fichier prêt : ${downloaded}`
+      );
+    } catch (err) {
+      appStore.notify('error', 'Échec du téléchargement', formatBackendError(err));
+    } finally {
+      installingAppUpdate = false;
     }
   }
 
@@ -61,7 +174,7 @@
   }
 
   async function pickBinary(
-    field: 'ffmpegPath' | 'libreofficePath' | 'tectonicPath' | 'tesseractPath'
+    field: 'ffmpegPath' | 'libreofficePath' | 'tectonicPath' | 'tesseractPath' | 'ghostscriptPath'
   ) {
     if (!draft) return;
     const chosen = await open({ multiple: false });
@@ -167,15 +280,29 @@
 
       <!-- External Engines Paths -->
       <section class="panel card-sec span-full">
-        <h2>Chemins personnalisés des moteurs externes (optionnels)</h2>
-        <p class="sec-note">
-          Laissez vide pour la détection automatique dans le PATH système. Aucun moteur n'est lancé au démarrage.
-        </p>
+        <div class="sec-head-row">
+          <div>
+            <h2>Chemins personnalisés des moteurs externes (optionnels)</h2>
+            <p class="sec-note">
+              L’application privilégie au maximum les moteurs natifs Rust intégrés (0 dépendance pour PDF, Images, CSV, Markdown et DOCX). Les moteurs externes ci-dessous ne sont appelés que si nécessaire.
+            </p>
+          </div>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            disabled={detecting}
+            onclick={detectViaTerminal}
+          >
+            <Terminal size={14} />
+            {detecting ? 'Scan terminal en cours...' : 'Détection automatique (Terminal)'}
+          </button>
+        </div>
+
         <div class="form-grid">
           <label class="field">
-            <span>FFmpeg</span>
+            <span>FFmpeg (Vidéo / Audio)</span>
             <div class="input-with-btn">
-              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.ffmpegPath} />
+              <input class="input font-mono" type="text" placeholder="Auto (PATH / Terminal)" bind:value={draft.ffmpegPath} />
               <button type="button" class="btn btn-secondary" onclick={() => pickBinary('ffmpegPath')}>
                 <FolderOpen size={14} />
               </button>
@@ -184,7 +311,7 @@
           <label class="field">
             <span>LibreOffice (soffice)</span>
             <div class="input-with-btn">
-              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.libreofficePath} />
+              <input class="input font-mono" type="text" placeholder="Auto (PATH / Terminal)" bind:value={draft.libreofficePath} />
               <button type="button" class="btn btn-secondary" onclick={() => pickBinary('libreofficePath')}>
                 <FolderOpen size={14} />
               </button>
@@ -193,7 +320,7 @@
           <label class="field">
             <span>Tectonic (LaTeX)</span>
             <div class="input-with-btn">
-              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.tectonicPath} />
+              <input class="input font-mono" type="text" placeholder="Auto (PATH / Terminal)" bind:value={draft.tectonicPath} />
               <button type="button" class="btn btn-secondary" onclick={() => pickBinary('tectonicPath')}>
                 <FolderOpen size={14} />
               </button>
@@ -202,13 +329,113 @@
           <label class="field">
             <span>Tesseract OCR</span>
             <div class="input-with-btn">
-              <input class="input font-mono" type="text" placeholder="Auto (PATH)" bind:value={draft.tesseractPath} />
+              <input class="input font-mono" type="text" placeholder="Auto (PATH / Terminal)" bind:value={draft.tesseractPath} />
               <button type="button" class="btn btn-secondary" onclick={() => pickBinary('tesseractPath')}>
                 <FolderOpen size={14} />
               </button>
             </div>
           </label>
+          <label class="field">
+            <span>Ghostscript (PDF/A)</span>
+            <div class="input-with-btn">
+              <input class="input font-mono" type="text" placeholder="Auto (PATH / Terminal)" bind:value={draft.ghostscriptPath} />
+              <button type="button" class="btn btn-secondary" onclick={() => pickBinary('ghostscriptPath')}>
+                <FolderOpen size={14} />
+              </button>
+            </div>
+          </label>
         </div>
+
+        {#if detectReport}
+          <div class="terminal-report">
+            <div class="tr-head">
+              <strong>Résultat détection terminal (`where` / `which`) :</strong>
+              <span class="tabular-nums">{detectReport.foundCount} trouvé(s) · {detectReport.missingCount} absent(s)</span>
+            </div>
+            <div class="tr-grid">
+              {#each detectReport.items as it}
+                <div class="tr-item" class:miss={!it.found}>
+                  <span class="tr-name">{it.name}</span>
+                  <span class="tr-path font-mono">{it.found ? it.path : it.source}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </section>
+
+      <!-- App Updates & Nightly Channel -->
+      <section class="panel card-sec span-full">
+        <div class="sec-head-row">
+          <div>
+            <h2>Mises à jour & Canal Nightly (GitHub Releases)</h2>
+            <p class="sec-note">
+              Détecte automatiquement vos nouvelles versions stables ou pré-versions Nightly publiées sur GitHub.
+            </p>
+          </div>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            disabled={checkingUpdates}
+            onclick={checkUpdatesNow}
+          >
+            <RefreshCw size={14} />
+            {checkingUpdates ? 'Recherche...' : 'Rechercher les mises à jour'}
+          </button>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Canal de mise à jour</span>
+            <select class="select" bind:value={draft.updateChannel}>
+              <option value="stable">Stable (Releases officielles)</option>
+              <option value="nightly">Nightly (Pré-versions & nouveautés en avance)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Dépôt GitHub (propriétaire/dépôt)</span>
+            <input class="input font-mono" type="text" placeholder="MohamedDaboub/rustpdf-studio" bind:value={draft.updateRepo} />
+          </label>
+
+          <div class="field span-2">
+            <label class="check-row">
+              <input type="checkbox" bind:checked={draft.autoCheckUpdates} />
+              <span>Vérifier automatiquement les mises à jour au lancement de RustPDF Studio</span>
+            </label>
+          </div>
+        </div>
+
+        {#if appStore.updateInfo}
+          {@const upd = appStore.updateInfo}
+          <div class="update-box" class:available={upd.updateAvailable}>
+            <div class="update-top">
+              <div class="update-title">
+                <Sparkles size={15} />
+                <strong>{upd.statusMessage}</strong>
+                {#if upd.isPrerelease}
+                  <span class="badge badge-planned">Nightly</span>
+                {/if}
+              </div>
+              <div class="update-actions">
+                {#if upd.updateAvailable && upd.assetUrl && upd.assetName}
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-xs"
+                    disabled={installingAppUpdate}
+                    onclick={launchAppUpdate}
+                  >
+                    <Download size={13} />
+                    {installingAppUpdate ? 'Téléchargement...' : `Télécharger & installer (${upd.assetName})`}
+                  </button>
+                {/if}
+              </div>
+            </div>
+            {#if upd.releaseNotes}
+              <p class="update-notes">{upd.releaseNotes.slice(0, 280)}{upd.releaseNotes.length > 280 ? '…' : ''}</p>
+            {/if}
+          </div>
+        {/if}
       </section>
     </div>
   {/if}
@@ -224,9 +451,20 @@
             RustPDF Studio v{d.appVersion} · {d.osName}/{d.arch} · {d.rustEdition}
           </p>
         </div>
-        <button type="button" class="btn btn-secondary" disabled={cleaning} onclick={cleanTemp}>
-          <Trash2 size={14} /> {cleaning ? 'Nettoyage...' : 'Nettoyer le dossier temporaire'}
-        </button>
+        <div class="diag-actions">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            disabled={checkingEngineUpdates}
+            onclick={refreshEngineUpdates}
+          >
+            <ArrowUpCircle size={14} />
+            {checkingEngineUpdates ? 'Scan mises à jour...' : 'Vérifier mises à jour moteurs'}
+          </button>
+          <button type="button" class="btn btn-secondary" disabled={cleaning} onclick={cleanTemp}>
+            <Trash2 size={14} /> {cleaning ? 'Nettoyage...' : 'Nettoyer le dossier temporaire'}
+          </button>
+        </div>
       </div>
 
       <div class="diag-stats">
@@ -246,6 +484,18 @@
         </div>
       </div>
 
+      <div class="native-box">
+        <div class="native-head">
+          <ShieldCheck size={15} />
+          <strong>Moteurs natifs Rust intégrés (0 moteur externe requis)</strong>
+        </div>
+        <ul class="native-list">
+          {#each d.builtinLibraries as lib}
+            <li>{lib}</li>
+          {/each}
+        </ul>
+      </div>
+
       <h3>Moteurs externes détectés</h3>
       <div class="engines-list">
         {#each d.engines as eng}
@@ -258,15 +508,48 @@
                   <span class="warn-ico"><AlertTriangle size={15} /></span>
                 {/if}
                 <strong>{eng.name}</strong>
+                {#if eng.isOptional}
+                  <span class="badge badge-planned">Optionnel (Rust natif OK)</span>
+                {/if}
+                {#if eng.updateAvailable}
+                  <span class="badge badge-missing">MàJ dispo : {eng.updateAvailable}</span>
+                {/if}
               </div>
               <div class="engine-req">{eng.requiredFor}</div>
               <div class="engine-path font-mono">
-                {eng.available ? eng.path : `Installation : ${eng.installHint}`}
+                {#if eng.available}
+                  {eng.path}{eng.version ? ` · ${eng.version}` : ''}
+                {:else}
+                  Installation : {eng.installHint}
+                {/if}
               </div>
             </div>
-            <span class="badge {eng.available ? 'badge-ready' : 'badge-missing'}">
-              {eng.available ? 'Détecté' : 'Absent'}
-            </span>
+            <div class="engine-btns">
+              {#if !eng.available && eng.installMethod !== 'manual'}
+                <button
+                  type="button"
+                  class="btn btn-primary btn-xs"
+                  disabled={busyEngineId !== null}
+                  onclick={() => installOrUpgradeEngine(eng.id, false)}
+                >
+                  <Download size={13} />
+                  {busyEngineId === eng.id ? 'Installation...' : 'Installer'}
+                </button>
+              {:else if eng.available && eng.updateAvailable}
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  disabled={busyEngineId !== null}
+                  onclick={() => installOrUpgradeEngine(eng.id, true)}
+                >
+                  <ArrowUpCircle size={13} />
+                  {busyEngineId === eng.id ? 'Mise à jour...' : 'Mettre à jour'}
+                </button>
+              {/if}
+              <span class="badge {eng.available ? 'badge-ready' : 'badge-missing'}">
+                {eng.available ? 'Détecté' : 'Absent'}
+              </span>
+            </div>
           </div>
         {/each}
       </div>
@@ -458,6 +741,95 @@
     font-size: 11.5px;
     color: var(--text-muted);
     margin-top: 4px;
+    word-break: break-all;
+  }
+
+  .sec-head-row,
+  .diag-actions,
+  .engine-btns,
+  .update-top,
+  .tr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .terminal-report,
+  .update-box,
+  .native-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+  }
+
+  .update-box.available {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .update-title,
+  .native-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .native-head :global(svg) {
+    color: var(--success);
+  }
+
+  .native-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .update-notes {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: pre-line;
+  }
+
+  .tr-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .tr-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .tr-item.miss .tr-path {
+    color: var(--warning);
+  }
+
+  .tr-name {
+    font-weight: 600;
+    font-size: 12px;
+  }
+
+  .tr-path {
+    font-size: 11px;
+    color: var(--text-muted);
     word-break: break-all;
   }
 

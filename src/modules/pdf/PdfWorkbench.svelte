@@ -4,6 +4,7 @@
   import {
     api,
     formatBackendError,
+    type PdfCompareReport,
     type PdfEstimate,
     type PdfInspection,
     type PdfMetadata,
@@ -20,6 +21,7 @@
   let resultText = $state<string | null>(null);
   let lastOutputPath = $state<string | null>(null);
   let previewText = $state<string | null>(null);
+  let compareReport = $state<PdfCompareReport | null>(null);
   let replaceOriginal = $state(false);
   let estimate = $state<PdfEstimate | null>(null);
 
@@ -293,6 +295,15 @@
           resultText = `${r.pageCount} pages fusionnées → ${r.outputPath}`;
           break;
         }
+        case 'pdf.compare': {
+          if (files.length < 2) {
+            appStore.notify('warning', 'Sélectionnez exactement 2 PDF à comparer');
+            break;
+          }
+          compareReport = await api.pdfCompare(files[0], files[1]);
+          resultText = compareReport.summary;
+          break;
+        }
         case 'pdf.split': {
           const dir = await pickOutputDir();
           if (!dir) break;
@@ -492,6 +503,7 @@
     resultText = null;
     lastOutputPath = null;
     previewText = null;
+    compareReport = null;
     inspection = null;
   });
 </script>
@@ -517,9 +529,13 @@
     <div class="panel wb-card">
       <FilePickerList
         bind:files
-        multiple={tool.id === 'pdf.merge' || tool.id === 'pdf.from_images'}
+        multiple={tool.id === 'pdf.merge' || tool.id === 'pdf.from_images' || tool.id === 'pdf.compare'}
         extensions={tool.id === 'pdf.from_images' ? ['png', 'jpg', 'jpeg', 'webp', 'bmp'] : ['pdf']}
-        label={tool.id === 'pdf.from_images' ? 'Sélectionner des images' : 'Sélectionner un ou plusieurs PDF'}
+        label={tool.id === 'pdf.from_images'
+          ? 'Sélectionner des images'
+          : tool.id === 'pdf.compare'
+            ? 'Sélectionner 2 PDF (PDF A puis PDF B)'
+            : 'Sélectionner un ou plusieurs PDF'}
         onchanged={onFilesChanged}
       />
 
@@ -849,6 +865,26 @@
       {#if previewText}
         <pre class="text-preview font-mono">{previewText}</pre>
       {/if}
+
+      {#if compareReport}
+        <div class="compare-card">
+          <div class="compare-head">
+            <strong>Comparaison A ({compareReport.leftPages} p.) vs B ({compareReport.rightPages} p.)</strong>
+            <span class="badge {compareReport.changedPages === 0 ? 'badge-ready' : 'badge-missing'}">
+              Similarité {compareReport.overallSimilarityPct.toFixed(1)}%
+            </span>
+          </div>
+          <div class="compare-pages">
+            {#each compareReport.pages as pg}
+              <div class="cp-row">
+                <span class="tabular-nums"><strong>Page {pg.pageNum}</strong></span>
+                <span class="cp-note">{pg.note}</span>
+                <span class="tabular-nums font-mono">{pg.visualSimilarityPct.toFixed(1)}% visuel</span>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
     </div>
   </div>
 {/if}
@@ -909,6 +945,44 @@
     grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
     gap: 14px;
     align-items: end;
+  }
+
+  .compare-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+  .compare-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .compare-pages {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+  }
+  .cp-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    font-size: 12px;
+  }
+  .cp-note {
+    flex: 1;
+    color: var(--text-secondary);
   }
 
   .field {
