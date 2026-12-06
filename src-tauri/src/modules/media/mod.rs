@@ -77,10 +77,10 @@ pub struct AudioOptions {
     pub fade_out_sec: Option<f64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoOptions {
-    pub operation: String, // convert, compress, trim, frames, gif, extract_audio, resize
+    pub operation: String, // convert, compress, trim, frames, gif, extract_audio, resize, edit, mute, enhance, subtitles, merge
     pub output_format: String,
     pub crf: Option<u8>,
     pub codec: Option<String>,        // h264 | hevc
@@ -92,6 +92,20 @@ pub struct VideoOptions {
     pub target_height: Option<u32>,
     pub fps: Option<u32>,
     pub skip_if_larger: Option<bool>,
+    #[serde(default)]
+    pub compression_level: Option<String>, // light | balanced | strong | custom
+    #[serde(default)]
+    pub target_size_mb: Option<f64>,
+    #[serde(default)]
+    pub crop_aspect: Option<String>, // none | 16:9 | 9:16 | 1:1 | 4:3
+    #[serde(default)]
+    pub rotate_deg: Option<u16>, // 0 | 90 | 180 | 270
+    #[serde(default)]
+    pub flip_h: Option<bool>,
+    #[serde(default)]
+    pub flip_v: Option<bool>,
+    #[serde(default)]
+    pub playback_speed: Option<f32>, // 0.5..=2.0
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,10 +116,14 @@ pub struct VideoCompressSampleResult {
     pub sample_output_bytes: u64,
     pub delta_percent: f64,
     pub estimated_final_bytes: u64,
+    pub source_total_bytes: u64,
+    pub estimated_saved_bytes: i64,
     pub target_width: Option<u32>,
     pub target_height: Option<u32>,
     pub encoder_used: String,
     pub warning_message: Option<String>,
+    pub before_frame_data_url: Option<String>,
+    pub after_frame_data_url: Option<String>,
 }
 
 pub fn resolve_ffmpeg(settings: &AppSettings) -> AppResult<PathBuf> {
@@ -631,7 +649,7 @@ pub fn source_video_height(info: Option<&MediaInfo>) -> Option<u32> {
     })
 }
 
-/// Builds fast video compression/resize FFmpeg arguments using GPU acceleration (NVENC/AMF/QSV) or multithreaded CPU.
+/// Builds fast video compression/resize/edit FFmpeg arguments using GPU acceleration (NVENC/AMF/QSV) or CPU.
 pub fn build_compress_args(
     input: &Path,
     output_path: &Path,
@@ -639,11 +657,18 @@ pub fn build_compress_args(
     hw_encoder: Option<&str>,
     copy_audio: bool,
 ) -> Vec<String> {
-    build_compress_args_tuned(input, output_path, opts, hw_encoder, copy_audio, None, None)
+    build_compress_args_tuned_with_dur(
+        input,
+        output_path,
+        opts,
+        hw_encoder,
+        copy_audio,
+        None,
+        None,
+        None,
+    )
 }
 
-/// Calibrated compression/resize arguments that prevent accidental upscaling during compression
-/// and cap GPU VBR/CQP bitrates relative to the source bitrate so compressed files do not bloat.
 pub fn build_compress_args_tuned(
     input: &Path,
     output_path: &Path,
@@ -652,6 +677,95 @@ pub fn build_compress_args_tuned(
     copy_audio: bool,
     source_height: Option<u32>,
     source_video_kbps: Option<u64>,
+) -> Vec<String> {
+    build_compress_args_tuned_with_dur(
+        input,
+        output_path,
+        opts,
+        hw_encoder,
+        copy_audio,
+        source_height,
+        source_video_kbps,
+        None,
+    )
+}
+
+fn effective_crf(opts: &VideoOptions) -> u8 {
+    match opts.compression_level.as_deref() {
+        Some("light") => 21,
+        Some("balanced") => 26,
+        Some("strong") => 31,
+        _ => opts.crf.unwrap_or(26).clamp(16, 40),
+    }
+}
+
+fn build_video_filter_chain(
+    opts: &VideoOptions,
+    source_height: Option<u32>,
+    is_webm: bool,
+) -> String {
+    let mut chain = Vec::new();
+    match opts.crop_aspect.as_deref() {
+        Some("16:9") => chain.push("crop='min(iw,ih*16/9)':'min(ih,iw*9/16)'".to_string()),
+        Some("9:16") => chain.push("crop='min(iw,ih*9/16)':'min(ih,iw*16/9)'".to_string()),
+        Some("1:1") => chain.push("crop='min(iw,ih)':'min(iw,ih)'".to_string()),
+        Some("4:3") => chain.push("crop='min(iw,ih*4/3)':'min(ih,iw*3/4)'".to_string()),
+        _ => {}
+    }
+
+    match opts.rotate_deg.unwrap_or(0) % 360 {
+        90 => chain.push("transpose=1".to_string()),
+        180 => chain.push("transpose=1,transpose=1".to_string()),
+        270 => chain.push("transpose=2".to_string()),
+        _ => {}
+    }
+    if opts.flip_h.unwrap_or(false) {
+        chain.push("hflip".to_string());
+    }
+    if opts.flip_v.unwrap_or(false) {
+        chain.push("vflip".to_string());
+    }
+
+    let prevent_upscale = opts.operation == "compress";
+    let scale_filter = match opts.target_height.filter(|&h| h >= 144) {
+        Some(h) => {
+            let even_h = (h.clamp(144, 2160) / 2) * 2;
+            match (prevent_upscale, source_height) {
+                (true, Some(src_h)) if src_h > 0 && src_h <= even_h => {
+                    "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
+                }
+                (true, None) => format!("scale=-2:'min({even_h},ih)':flags=fast_bilinear"),
+                _ => format!("scale=-2:{even_h}:flags=fast_bilinear"),
+            }
+        }
+        None => "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string(),
+    };
+    chain.push(scale_filter);
+
+    if let Some(spd) = opts
+        .playback_speed
+        .filter(|&s| (s - 1.0).abs() > 0.02)
+        .map(|s| s.clamp(0.5, 2.0))
+    {
+        chain.push(format!("setpts=PTS/{spd:.3}"));
+    }
+
+    if !is_webm {
+        chain.push("format=yuv420p".to_string());
+    }
+    chain.join(",")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_compress_args_tuned_with_dur(
+    input: &Path,
+    output_path: &Path,
+    opts: &VideoOptions,
+    hw_encoder: Option<&str>,
+    copy_audio: bool,
+    source_height: Option<u32>,
+    source_video_kbps: Option<u64>,
+    source_duration_sec: Option<f64>,
 ) -> Vec<String> {
     let mut args = Vec::new();
     let ext = output_path
@@ -677,32 +791,32 @@ pub fn build_compress_args_tuned(
         args.extend(["-t".into(), format!("{dur:.3}")]);
     }
 
-    let crf = opts.crf.unwrap_or(26).clamp(16, 40);
-    let prevent_upscale = opts.operation == "compress";
-    let scale_filter = match opts.target_height.filter(|&h| h >= 144) {
-        Some(h) => {
-            let even_h = (h.clamp(144, 2160) / 2) * 2;
-            match (prevent_upscale, source_height) {
-                (true, Some(src_h)) if src_h > 0 && src_h <= even_h => {
-                    "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string()
-                }
-                (true, None) => format!("scale=-2:'min({even_h},ih)':flags=fast_bilinear"),
-                _ => format!("scale=-2:{even_h}:flags=fast_bilinear"),
-            }
-        }
-        None => "scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string(),
-    };
+    let crf = effective_crf(opts);
+    let vf_chain = build_video_filter_chain(opts, source_height, ext == "webm");
+
+    // Target size in MB overrides pure CRF to guarantee predictable compact output size.
+    let explicit_target_kbps = opts
+        .target_size_mb
+        .filter(|&mb| mb >= 0.2)
+        .zip(source_duration_sec.filter(|&d| d > 0.5))
+        .map(|(mb, dur)| {
+            let total_kbps = (mb * 8_192.0) / dur;
+            let audio_kbps = if total_kbps < 1_000.0 { 64.0 } else { 96.0 };
+            (total_kbps - audio_kbps).round().clamp(110.0, 24000.0) as u64
+        });
 
     if ext == "webm" {
         args.extend([
             "-vf".into(),
-            scale_filter,
+            vf_chain,
             "-c:v".into(),
             "libvpx-vp9".into(),
             "-crf".into(),
             crf.to_string(),
             "-b:v".into(),
-            "0".into(),
+            explicit_target_kbps
+                .map(|k| format!("{k}k"))
+                .unwrap_or_else(|| "0".into()),
             "-deadline".into(),
             "realtime".into(),
             "-cpu-used".into(),
@@ -712,6 +826,13 @@ pub fn build_compress_args_tuned(
             "-c:a".into(),
             "libopus".into(),
         ]);
+        if let Some(spd) = opts
+            .playback_speed
+            .filter(|&s| (s - 1.0).abs() > 0.02)
+            .map(|s| s.clamp(0.5, 2.0))
+        {
+            args.extend(["-af".into(), format!("atempo={spd:.3}")]);
+        }
         args.push(output_path.to_string_lossy().to_string());
         return args;
     }
@@ -723,15 +844,17 @@ pub fn build_compress_args_tuned(
         hw_encoder
     };
 
-    // NVENC CQ and AMF CQP target slightly lower PSNR than x264 at equal numeric CRF,
-    // so bump GPU CQ/QP by +4 when compressing to stay compact on low-bitrate web inputs.
     let gpu_cq = if opts.operation == "compress" {
         (crf + 4).clamp(20, 46)
     } else {
         crf
     };
 
-    args.extend(["-vf".into(), format!("{scale_filter},format=yuv420p")]);
+    args.extend(["-vf".into(), vf_chain]);
+    let bv_str = explicit_target_kbps
+        .map(|k| format!("{k}k"))
+        .unwrap_or_else(|| "0".into());
+
     match use_hw {
         Some("h264_nvenc") => {
             args.extend([
@@ -744,7 +867,7 @@ pub fn build_compress_args_tuned(
                 "-cq".into(),
                 gpu_cq.to_string(),
                 "-b:v".into(),
-                "0".into(),
+                bv_str,
             ]);
         }
         Some("hevc_nvenc") => {
@@ -758,7 +881,7 @@ pub fn build_compress_args_tuned(
                 "-cq".into(),
                 gpu_cq.to_string(),
                 "-b:v".into(),
-                "0".into(),
+                bv_str,
                 "-tag:v".into(),
                 "hvc1".into(),
             ]);
@@ -769,13 +892,24 @@ pub fn build_compress_args_tuned(
                 "h264_amf".into(),
                 "-quality".into(),
                 "speed".into(),
-                "-rc".into(),
-                "cqp".into(),
-                "-qp_i".into(),
-                gpu_cq.to_string(),
-                "-qp_p".into(),
-                gpu_cq.to_string(),
             ]);
+            if let Some(k) = explicit_target_kbps {
+                args.extend([
+                    "-rc".into(),
+                    "vbr_peak".into(),
+                    "-b:v".into(),
+                    format!("{k}k"),
+                ]);
+            } else {
+                args.extend([
+                    "-rc".into(),
+                    "cqp".into(),
+                    "-qp_i".into(),
+                    gpu_cq.to_string(),
+                    "-qp_p".into(),
+                    gpu_cq.to_string(),
+                ]);
+            }
         }
         Some("hevc_amf") => {
             args.extend([
@@ -783,15 +917,25 @@ pub fn build_compress_args_tuned(
                 "hevc_amf".into(),
                 "-quality".into(),
                 "speed".into(),
-                "-rc".into(),
-                "cqp".into(),
-                "-qp_i".into(),
-                gpu_cq.to_string(),
-                "-qp_p".into(),
-                gpu_cq.to_string(),
-                "-tag:v".into(),
-                "hvc1".into(),
             ]);
+            if let Some(k) = explicit_target_kbps {
+                args.extend([
+                    "-rc".into(),
+                    "vbr_peak".into(),
+                    "-b:v".into(),
+                    format!("{k}k"),
+                ]);
+            } else {
+                args.extend([
+                    "-rc".into(),
+                    "cqp".into(),
+                    "-qp_i".into(),
+                    gpu_cq.to_string(),
+                    "-qp_p".into(),
+                    gpu_cq.to_string(),
+                ]);
+            }
+            args.extend(["-tag:v".into(), "hvc1".into()]);
         }
         Some("h264_qsv") => {
             args.extend([
@@ -799,9 +943,12 @@ pub fn build_compress_args_tuned(
                 "h264_qsv".into(),
                 "-preset".into(),
                 "veryfast".into(),
-                "-global_quality".into(),
-                gpu_cq.to_string(),
             ]);
+            if let Some(k) = explicit_target_kbps {
+                args.extend(["-b:v".into(), format!("{k}k")]);
+            } else {
+                args.extend(["-global_quality".into(), gpu_cq.to_string()]);
+            }
         }
         Some("hevc_qsv") => {
             args.extend([
@@ -809,9 +956,12 @@ pub fn build_compress_args_tuned(
                 "hevc_qsv".into(),
                 "-preset".into(),
                 "veryfast".into(),
-                "-global_quality".into(),
-                gpu_cq.to_string(),
             ]);
+            if let Some(k) = explicit_target_kbps {
+                args.extend(["-b:v".into(), format!("{k}k")]);
+            } else {
+                args.extend(["-global_quality".into(), gpu_cq.to_string()]);
+            }
         }
         _ => {
             let want_hevc = opts
@@ -829,20 +979,31 @@ pub fn build_compress_args_tuned(
                 if want_hevc { "libx265" } else { "libx264" }.into(),
                 "-preset".into(),
                 preset.into(),
-                "-crf".into(),
-                crf.to_string(),
-                "-threads".into(),
-                "0".into(),
             ]);
+            if let Some(k) = explicit_target_kbps {
+                args.extend(["-b:v".into(), format!("{k}k")]);
+            } else {
+                args.extend(["-crf".into(), crf.to_string()]);
+            }
+            args.extend(["-threads".into(), "0".into()]);
         }
     }
 
-    if opts.operation == "compress" {
+    if let Some(k) = explicit_target_kbps {
+        let maxrate = ((k as f64) * 1.25).round() as u64;
+        let bufsize = maxrate * 2;
+        args.extend([
+            "-maxrate".into(),
+            format!("{maxrate}k"),
+            "-bufsize".into(),
+            format!("{bufsize}k"),
+        ]);
+    } else if opts.operation == "compress" {
         if let Some(src_kbps) = source_video_kbps.filter(|&k| k > 100) {
-            let base_ratio = (1.02 - ((crf as f64 - 16.0) * 0.032)).clamp(0.28, 0.90);
+            let base_ratio = (1.02 - ((crf as f64 - 16.0) * 0.032)).clamp(0.24, 0.90);
             let maxrate = ((src_kbps as f64) * base_ratio)
                 .round()
-                .clamp(140.0, 24000.0) as u64;
+                .clamp(120.0, 24000.0) as u64;
             let bufsize = maxrate * 2;
             args.extend([
                 "-maxrate".into(),
@@ -853,7 +1014,23 @@ pub fn build_compress_args_tuned(
         }
     }
 
-    if copy_audio {
+    let spd_opt = opts
+        .playback_speed
+        .filter(|&s| (s - 1.0).abs() > 0.02)
+        .map(|s| s.clamp(0.5, 2.0));
+    if let Some(spd) = spd_opt {
+        args.extend([
+            "-af".into(),
+            format!("atempo={spd:.3}"),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+        ]);
+    } else if explicit_target_kbps.is_some() || opts.compression_level.as_deref() == Some("strong")
+    {
+        args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "96k".into()]);
+    } else if copy_audio {
         args.extend(["-c:a".into(), "copy".into()]);
     } else {
         args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "128k".into()]);
@@ -863,6 +1040,41 @@ pub fn build_compress_args_tuned(
     }
     args.push(output_path.to_string_lossy().to_string());
     args
+}
+
+async fn extract_preview_frame_data_url(
+    ffmpeg: &Path,
+    video_path: &Path,
+    seek_sec: f64,
+    out_jpg: &Path,
+) -> Option<String> {
+    let args = vec![
+        "-y".into(),
+        "-ss".into(),
+        format!("{seek_sec:.3}"),
+        "-i".into(),
+        video_path.to_string_lossy().to_string(),
+        "-frames:v".into(),
+        "1".into(),
+        "-vf".into(),
+        "scale='min(820,iw)':-2".into(),
+        "-q:v".into(),
+        "5".into(),
+        out_jpg.to_string_lossy().to_string(),
+    ];
+    let cancel = CancelToken::default();
+    if run_ffmpeg_with_progress(ffmpeg, args, 1.0, "Frame", &cancel, |_, _| {})
+        .await
+        .is_ok()
+    {
+        if let Ok(bytes) = std::fs::read(out_jpg) {
+            if !bytes.is_empty() {
+                let b64 = crate::storage::encode_base64(&bytes);
+                return Some(format!("data:image/jpeg;base64,{b64}"));
+            }
+        }
+    }
+    None
 }
 
 /// Encodes a real 3-second slice using the exact compression configuration to report factual output size delta.
@@ -939,7 +1151,7 @@ pub async fn preview_video_compress(
     let src_h = source_video_height(Some(&info));
     let src_kbps = compute_source_video_kbps(Some(&info));
 
-    let args = build_compress_args_tuned(
+    let args = build_compress_args_tuned_with_dur(
         &raw_slice,
         &out_slice,
         opts,
@@ -947,6 +1159,7 @@ pub async fn preview_video_compress(
         copy_audio,
         src_h,
         src_kbps,
+        Some(total_dur),
     );
     if let Err(err) = run_ffmpeg_with_progress(
         &ffmpeg,
@@ -962,8 +1175,16 @@ pub async fn preview_video_compress(
             return Err(err);
         }
         hw = None;
-        let cpu_args =
-            build_compress_args_tuned(&raw_slice, &out_slice, opts, None, false, src_h, src_kbps);
+        let cpu_args = build_compress_args_tuned_with_dur(
+            &raw_slice,
+            &out_slice,
+            opts,
+            None,
+            false,
+            src_h,
+            src_kbps,
+            Some(total_dur),
+        );
         run_ffmpeg_with_progress(
             &ffmpeg,
             cpu_args,
@@ -981,9 +1202,16 @@ pub async fn preview_video_compress(
         .as_ref()
         .and_then(|m| m.streams.iter().find(|s| s.codec_type == "video"));
 
+    let mid = (actual_dur * 0.45).max(0.05);
+    let before_frame_data_url =
+        extract_preview_frame_data_url(&ffmpeg, &raw_slice, mid, &ws.child("before.jpg")).await;
+    let after_frame_data_url =
+        extract_preview_frame_data_url(&ffmpeg, &out_slice, mid, &ws.child("after.jpg")).await;
+
     let ratio = out_bytes as f64 / slice_bytes as f64;
     let delta_percent = ((out_bytes as f64 - slice_bytes as f64) / slice_bytes as f64) * 100.0;
     let estimated_final_bytes = ((info.file_size as f64) * ratio).round().max(1024.0) as u64;
+    let estimated_saved_bytes = (info.file_size as i64) - (estimated_final_bytes as i64);
     let encoder_used = hw.unwrap_or_else(|| {
         if out_ext.eq_ignore_ascii_case("webm") {
             "libvpx-vp9 (CPU)".into()
@@ -996,7 +1224,7 @@ pub async fn preview_video_compress(
 
     let warning_message = if out_bytes >= slice_bytes {
         Some(format!(
-            "Attention : sur l'extrait de {:.1}s, ces réglages augmentent la taille (+{:.0}%). Augmentez le CRF (28–34) ou passez en mode CPU.",
+            "Attention : sur l'extrait de {:.1}s, ces réglages augmentent la taille (+{:.0}%). Activez « Compression forte » ou indiquez une taille cible en Mo.",
             actual_dur,
             delta_percent.abs()
         ))
@@ -1010,10 +1238,14 @@ pub async fn preview_video_compress(
         sample_output_bytes: out_bytes,
         delta_percent,
         estimated_final_bytes,
+        source_total_bytes: info.file_size,
+        estimated_saved_bytes,
         target_width: out_v.and_then(|s| s.width),
         target_height: out_v.and_then(|s| s.height),
         encoder_used,
         warning_message,
+        before_frame_data_url,
+        after_frame_data_url,
     })
 }
 
@@ -1136,7 +1368,7 @@ where
         return Ok(vec![output_path.to_string_lossy().to_string()]);
     }
 
-    if opts.operation == "compress" || opts.operation == "resize" {
+    if opts.operation == "compress" || opts.operation == "resize" || opts.operation == "edit" {
         let caps = probe_gpu_capabilities(settings).await;
         let codec = opts.codec.as_deref().unwrap_or("h264");
         let hw_mode = opts.hw_mode.as_deref().unwrap_or("auto");
@@ -1147,7 +1379,7 @@ where
             None => "Encodage CPU rapide".into(),
         };
         on_progress(5, format!("{label} — démarrage..."));
-        let primary_args = build_compress_args_tuned(
+        let primary_args = build_compress_args_tuned_with_dur(
             input,
             output_path,
             opts,
@@ -1155,6 +1387,7 @@ where
             copy_audio,
             src_h,
             src_kbps,
+            if duration > 0.5 { Some(duration) } else { None },
         );
         let res = run_ffmpeg_with_progress(
             &ffmpeg,
@@ -1170,8 +1403,16 @@ where
                 return Err(err);
             }
             on_progress(6, "Bascule automatique vers encodage CPU...".into());
-            let cpu_args =
-                build_compress_args_tuned(input, output_path, opts, None, false, src_h, src_kbps);
+            let cpu_args = build_compress_args_tuned_with_dur(
+                input,
+                output_path,
+                opts,
+                None,
+                false,
+                src_h,
+                src_kbps,
+                if duration > 0.5 { Some(duration) } else { None },
+            );
             run_ffmpeg_with_progress(
                 &ffmpeg,
                 cpu_args,
@@ -1545,12 +1786,8 @@ mod tests {
             codec: Some("h264".into()),
             hw_mode: Some("auto".into()),
             speed_preset: Some("auto".into()),
-            fast_trim: None,
-            start_sec: None,
-            duration_sec: None,
-            target_height: None,
-            fps: None,
             skip_if_larger: Some(true),
+            ..Default::default()
         };
         let cpu_args =
             build_compress_args(Path::new("in.mp4"), Path::new("out.mp4"), &opts, None, true);

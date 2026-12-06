@@ -15,6 +15,8 @@
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
+  import BeforeAfterSlider from '$lib/components/BeforeAfterSlider.svelte';
+  import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
   import {
     ArrowLeft,
     Play,
@@ -41,6 +43,13 @@
     startSec: number;
     durationSec: number;
     replaceOriginal: boolean;
+    compressionLevel: 'light' | 'balanced' | 'strong' | 'custom';
+    targetSizeMb: number;
+    cropAspect: string;
+    rotateDeg: number;
+    flipH: boolean;
+    flipV: boolean;
+    playbackSpeed: number;
   }
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -49,6 +58,8 @@
   let resultText = $state<string | null>(null);
   let resultIncreased = $state(false);
   let lastOutputPath = $state<string | null>(null);
+  let lastBeforeBytes = $state(0);
+  let lastAfterBytes = $state(0);
   let mediaInfo = $state<MediaInfo | null>(null);
   let mediaInfoMap = $state<Record<string, MediaInfo>>({});
   let gpuCaps = $state<GpuMediaCapabilities | null>(null);
@@ -82,6 +93,13 @@
   let compressHeight = $state<number | null>(null);
   let targetHeight = $state(720);
   let fps = $state(12);
+  let compressionLevel = $state<'light' | 'balanced' | 'strong' | 'custom'>('balanced');
+  let targetSizeMb = $state(0);
+  let cropAspect = $state('none');
+  let vidRotateDeg = $state(0);
+  let vidFlipH = $state(false);
+  let vidFlipV = $state(false);
+  let playbackSpeed = $state(1.0);
 
   // Multi-video parallel controls
   let parallelism = $state(2);
@@ -121,6 +139,8 @@
         return 'enhance';
       case 'video.subtitles':
         return 'subtitles';
+      case 'video.edit':
+        return 'edit';
       default:
         return videoOp;
     }
@@ -156,6 +176,8 @@
     resultText = null;
     resultIncreased = false;
     lastOutputPath = null;
+    lastBeforeBytes = 0;
+    lastAfterBytes = 0;
     mediaInfo = null;
     mediaInfoMap = {};
     perVideoConfig = {};
@@ -163,9 +185,23 @@
     sampleResult = null;
   });
 
-  // Invalidate any 3s preview sample when compression settings change
+  // Invalidate any 3s preview sample when compression/edit settings change
   $effect(() => {
-    void [files.length, videoFormat, codec, hwMode, compressHeight, crf];
+    void [
+      files.length,
+      videoFormat,
+      codec,
+      hwMode,
+      compressHeight,
+      crf,
+      compressionLevel,
+      targetSizeMb,
+      cropAspect,
+      vidRotateDeg,
+      vidFlipH,
+      vidFlipV,
+      playbackSpeed,
+    ];
     sampleResult = null;
   });
 
@@ -190,6 +226,13 @@
       startSec,
       durationSec,
       replaceOriginal,
+      compressionLevel,
+      targetSizeMb,
+      cropAspect,
+      rotateDeg: vidRotateDeg,
+      flipH: vidFlipH,
+      flipV: vidFlipV,
+      playbackSpeed,
     };
   }
 
@@ -217,6 +260,13 @@
       startSec,
       durationSec,
       replaceOriginal,
+      compressionLevel,
+      targetSizeMb,
+      cropAspect,
+      rotateDeg: vidRotateDeg,
+      flipH: vidFlipH,
+      flipV: vidFlipV,
+      playbackSpeed,
     };
     const currentFiles = [...files];
     if (isAudioTool || !autoSyncAll || currentFiles.length === 0) return;
@@ -269,6 +319,8 @@
         return 'Améliorer Vidéo';
       case 'video.subtitles':
         return 'Extraire Sous-titres';
+      case 'video.edit':
+        return 'Appliquer modifications';
       default:
         return 'Valider et exécuter';
     }
@@ -326,13 +378,25 @@
         cfg.compressHeight && srcH > 0 ? Math.min(srcH, cfg.compressHeight) : srcH;
       const effW = effH === srcH ? srcW : Math.round((srcW * effH) / Math.max(1, srcH));
       const srcVideoKbps = Math.max(80, srcKbps - 128);
-      const capRatio = Math.min(0.9, Math.max(0.28, 1.02 - (cfg.crf - 16) * 0.032));
+      const effCrf =
+        cfg.compressionLevel === 'light'
+          ? 21
+          : cfg.compressionLevel === 'balanced'
+            ? 26
+            : cfg.compressionLevel === 'strong'
+              ? 31
+              : cfg.crf;
+      const capRatio = Math.min(0.9, Math.max(0.24, 1.02 - (effCrf - 16) * 0.032));
       const videoKbpsCap = Math.max(140, Math.round(srcVideoKbps * capRatio));
-      const targetTotalKbps = videoKbpsCap + 128;
-      const targetCapBytes =
+      const audioKbps = cfg.compressionLevel === 'strong' || cfg.targetSizeMb > 0 ? 96 : 128;
+      const targetTotalKbps = videoKbpsCap + audioKbps;
+      let targetCapBytes =
         effDur > 0.5
           ? Math.min(baseBytes * 0.96, (targetTotalKbps * 1000 * effDur) / 8)
           : baseBytes * capRatio;
+      if (cfg.targetSizeMb > 0) {
+        targetCapBytes = Math.min(targetCapBytes, cfg.targetSizeMb * 1024 * 1024);
+      }
       const savedPct =
         baseBytes > 0
           ? Math.max(0, Math.round(((baseBytes - targetCapBytes) / baseBytes) * 100))
@@ -350,14 +414,37 @@
               'CPU rapide'
             : `${cfg.codec.toUpperCase()} (${cfg.hwMode.toUpperCase()})`;
       const lowBitrateSource = srcKbps > 0 && srcKbps < 650;
-      const note = lowBitrateSource
-        ? `Source déjà très compressée (${srcKbps} kbps). Plafond FFmpeg activé à ${videoKbpsCap} kbps (-${savedPct}% max) ; lancez un test réel 3s ci-dessous pour mesurer le résultat exact.`
-        : `Plafond vidéo ${videoKbpsCap} kbps (source ${srcKbps} kbps) · Aucun agrandissement appliqué.`;
+      const note =
+        cfg.targetSizeMb > 0
+          ? `Mode poids cible : encodage calibré pour viser ≤ ${cfg.targetSizeMb} Mo (audio AAC ${audioKbps} kbps).`
+          : lowBitrateSource
+            ? `Source déjà très compressée (${srcKbps} kbps). Plafond FFmpeg activé à ${videoKbpsCap} kbps (-${savedPct}% max) ; lancez un test réel 3s ci-dessous pour mesurer le résultat exact.`
+            : `Plafond vidéo ${videoKbpsCap} kbps (source ${srcKbps} kbps) · Aucun agrandissement appliqué.`;
       return {
         headline: `${fmtBytes(baseBytes)} → ≤ ${fmtBytes(targetCapBytes)} (-${savedPct}% max)`,
-        summary: `${encoderTxt} · CRF ${cfg.crf} · ${resText} · ${effDur.toFixed(0)}s`,
+        summary: `${encoderTxt} · CRF ${effCrf} · ${resText} · ${effDur.toFixed(0)}s`,
         note,
-        warn: lowBitrateSource && cfg.crf < 26,
+        warn: lowBitrateSource && effCrf < 26 && cfg.targetSizeMb <= 0,
+        beforeBytes: Math.round(baseBytes),
+        afterBytes: Math.round(targetCapBytes),
+      };
+    }
+    if (cfg.operation === 'edit') {
+      const edits: string[] = [];
+      if (cfg.cropAspect !== 'none') edits.push(`Recadrage ${cfg.cropAspect}`);
+      if (cfg.rotateDeg !== 0) edits.push(`Rotation ${cfg.rotateDeg}°`);
+      if (cfg.flipH) edits.push('Miroir H');
+      if (cfg.flipV) edits.push('Miroir V');
+      if (Math.abs(cfg.playbackSpeed - 1.0) > 0.02) edits.push(`Vitesse ${cfg.playbackSpeed.toFixed(2)}×`);
+      const speedAdj = cfg.playbackSpeed > 0.1 ? 1 / cfg.playbackSpeed : 1;
+      const est = baseBytes * speedAdj * 0.92;
+      return {
+        headline: `${fmtBytes(baseBytes)} → ~${fmtBytes(est)}`,
+        summary: edits.length > 0 ? edits.join(' · ') : 'Sélectionnez au moins une transformation ci-dessus',
+        note: 'Utilise le test 3s ci-dessous pour comparer visuellement Avant / Après avant export.',
+        warn: false,
+        beforeBytes: Math.round(baseBytes),
+        afterBytes: Math.round(est),
       };
     }
     if (cfg.operation === 'resize') {
@@ -459,19 +546,26 @@
   });
 
   async function runSampleTest() {
-    if (files.length === 0 || effectiveVideoOp !== 'compress') return;
+    if (files.length === 0 || (effectiveVideoOp !== 'compress' && effectiveVideoOp !== 'edit')) return;
     sampleLoading = true;
     sampleResult = null;
     try {
       sampleResult = await api.videoPreviewCompress(files[0], {
-        operation: 'compress',
+        operation: effectiveVideoOp,
         outputFormat: videoFormat,
         crf,
         codec,
         hwMode,
         speedPreset,
-        targetHeight: compressHeight,
+        targetHeight: effectiveVideoOp === 'compress' ? compressHeight : null,
         skipIfLarger,
+        compressionLevel,
+        targetSizeMb: targetSizeMb > 0 ? targetSizeMb : null,
+        cropAspect,
+        rotateDeg: vidRotateDeg,
+        flipH: vidFlipH,
+        flipV: vidFlipV,
+        playbackSpeed,
       });
     } catch (e) {
       appStore.notify('error', formatBackendError(e));
@@ -523,6 +617,8 @@
     resultText = null;
     resultIncreased = false;
     lastOutputPath = null;
+    lastBeforeBytes = 0;
+    lastAfterBytes = 0;
     batchReport = null;
     const useReplace = replaceOriginal && canReplaceInPlace;
     try {
@@ -621,6 +717,13 @@
                     : null,
               fps: cfg.fps,
               skipIfLarger,
+              compressionLevel: cfg.compressionLevel,
+              targetSizeMb: cfg.targetSizeMb > 0 ? cfg.targetSizeMb : null,
+              cropAspect: cfg.cropAspect,
+              rotateDeg: cfg.rotateDeg,
+              flipH: cfg.flipH,
+              flipV: cfg.flipV,
+              playbackSpeed: cfg.playbackSpeed,
             },
           };
         });
@@ -635,6 +738,8 @@
 
         const rep = await api.videoProcessBatch(tasks, outDir, parallelism, tool.id);
         batchReport = rep;
+        lastBeforeBytes = rep.totalInputBytes;
+        lastAfterBytes = rep.totalOutputBytes;
         lastOutputPath = rep.items.find((i) => i.outputPaths.length > 0)?.outputPaths[0] ?? outDir;
         let deltaTag = '';
         if (rep.totalInputBytes > 0 && rep.totalOutputBytes > 0) {
@@ -704,6 +809,13 @@
                     : null,
               fps,
               skipIfLarger,
+              compressionLevel,
+              targetSizeMb: targetSizeMb > 0 ? targetSizeMb : null,
+              cropAspect,
+              rotateDeg: vidRotateDeg,
+              flipH: vidFlipH,
+              flipV: vidFlipV,
+              playbackSpeed,
             },
             useReplace,
             tool.id
@@ -712,6 +824,8 @@
           const prevSize = (mediaInfoMap[files[0]] ?? mediaInfo)?.fileSize ?? 0;
           try {
             const nextInfo = await api.mediaProbe(list[0]);
+            lastBeforeBytes = prevSize;
+            lastAfterBytes = nextInfo.fileSize;
             if (useReplace) {
               files = [list[0]];
               mediaInfo = nextInfo;
@@ -950,7 +1064,7 @@
             </label>
           {/if}
 
-          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'resize' || effectiveVideoOp === 'enhance' || effectiveVideoOp === 'merge'}
+          {#if effectiveVideoOp === 'compress' || effectiveVideoOp === 'resize' || effectiveVideoOp === 'enhance' || effectiveVideoOp === 'merge' || effectiveVideoOp === 'edit'}
             <label class="field">
               <span>Codec vidéo</span>
               <select class="select" bind:value={codec}>
@@ -974,6 +1088,36 @@
 
           {#if effectiveVideoOp === 'compress'}
             <label class="field">
+              <span>Niveau de compression</span>
+              <select
+                class="select"
+                value={compressionLevel}
+                onchange={(e) => {
+                  const v = (e.target as HTMLSelectElement).value as 'light' | 'balanced' | 'strong' | 'custom';
+                  compressionLevel = v;
+                  if (v === 'light') crf = 21;
+                  else if (v === 'balanced') crf = 26;
+                  else if (v === 'strong') crf = 31;
+                }}
+              >
+                <option value="light">Léger · Haute qualité (CRF 21)</option>
+                <option value="balanced">Équilibré · Recommandé (CRF 26)</option>
+                <option value="strong">Fort · Poids mini + audio 96k (CRF 31)</option>
+                <option value="custom">Personnalisé (curseur CRF libre)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Poids cible max (Mo, 0 = auto)</span>
+              <input
+                class="input tabular-nums"
+                type="number"
+                min="0"
+                step="1"
+                placeholder="Ex: 20"
+                bind:value={targetSizeMb}
+              />
+            </label>
+            <label class="field">
               <span>Résolution max</span>
               <select class="select" bind:value={compressHeight}>
                 <option value={null}>Conserver l’origine</option>
@@ -985,7 +1129,49 @@
             </label>
             <label class="field">
               <span>Qualité CRF ({crf} — 26 recommandé)</span>
-              <input type="range" min="16" max="38" bind:value={crf} />
+              <input
+                type="range"
+                min="16"
+                max="38"
+                bind:value={crf}
+                oninput={() => {
+                  compressionLevel = 'custom';
+                }}
+              />
+            </label>
+          {/if}
+
+          {#if effectiveVideoOp === 'edit'}
+            <label class="field">
+              <span>Recadrage ratio (Crop)</span>
+              <select class="select" bind:value={cropAspect}>
+                <option value="none">Original (sans recadrage)</option>
+                <option value="16:9">16:9 Paysage (YouTube / TV)</option>
+                <option value="9:16">9:16 Vertical (Shorts / Reels)</option>
+                <option value="1:1">1:1 Carré (Instagram)</option>
+                <option value="4:3">4:3 Classique</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Rotation</span>
+              <select class="select" bind:value={vidRotateDeg}>
+                <option value={0}>0° (Normal)</option>
+                <option value={90}>90° Horaire</option>
+                <option value={180}>180° Inversé</option>
+                <option value={270}>270° Anti-horaire</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Vitesse de lecture ({playbackSpeed.toFixed(2)}×)</span>
+              <input type="range" min="0.5" max="2.0" step="0.1" bind:value={playbackSpeed} />
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={vidFlipH} />
+              <span>Miroir horizontal</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={vidFlipV} />
+              <span>Miroir vertical</span>
             </label>
           {/if}
 
@@ -1135,11 +1321,20 @@
             <p class="estimate-note">{estimate.note}</p>
           {/if}
 
-          {#if !isAudioTool && effectiveVideoOp === 'compress' && files.length > 0}
+          {#if 'beforeBytes' in estimate && 'afterBytes' in estimate && (estimate.beforeBytes ?? 0) > 0 && (estimate.afterBytes ?? 0) > 0}
+            <SizeDeltaBanner
+              beforeBytes={estimate.beforeBytes ?? 0}
+              afterBytes={estimate.afterBytes ?? 0}
+              label="Prévision avant lancement"
+              isEstimate={true}
+            />
+          {/if}
+
+          {#if !isAudioTool && (effectiveVideoOp === 'compress' || effectiveVideoOp === 'edit') && files.length > 0}
             <div class="preview-test-box">
               <div class="preview-test-row">
                 <span class="preview-hint">
-                  Mesurer sur un vrai extrait (3s) avec vos paramètres exacts :
+                  Mesurer sur un vrai extrait (3s) + aperçu visuel Avant / Après :
                 </span>
                 <button
                   type="button"
@@ -1148,32 +1343,30 @@
                   onclick={runSampleTest}
                 >
                   <FlaskConical size={13} />
-                  {sampleLoading ? 'Test en cours...' : 'Tester un extrait réel (3s)'}
+                  {sampleLoading ? 'Test en cours...' : 'Tester & prévisualiser (3s)'}
                 </button>
               </div>
 
               {#if sampleResult}
-                {@const isBloat = sampleResult.sampleOutputBytes >= sampleResult.sampleSourceBytes}
-                {@const absDelta = Math.abs(Math.round(sampleResult.deltaPercent))}
-                <div class="preview-test-row">
-                  <span class="tabular-nums">
-                    Extrait ({sampleResult.sampleDurationSec.toFixed(1)}s) :
-                    <strong>{fmtBytes(sampleResult.sampleSourceBytes)} → {fmtBytes(sampleResult.sampleOutputBytes)}</strong>
-                    · Projection totale :
-                    <strong>~{fmtBytes(sampleResult.estimatedFinalBytes)}</strong>
-                  </span>
-                  <span class="delta-pill" class:bloat={isBloat} class:gain={!isBloat}>
-                    {isBloat ? `+${absDelta}% (plus lourd)` : `-${absDelta}%`}
-                  </span>
-                </div>
-                <div class="estimate-metrics">
-                  <span>Encodeur réel : <strong>{sampleResult.encoderUsed}</strong></span>
-                  {#if sampleResult.targetWidth && sampleResult.targetHeight}
-                    <span>Sortie réelle : <strong>{sampleResult.targetWidth}×{sampleResult.targetHeight} px</strong></span>
-                  {/if}
-                </div>
+                <SizeDeltaBanner
+                  beforeBytes={sampleResult.sourceTotalBytes}
+                  afterBytes={sampleResult.estimatedFinalBytes}
+                  label="Projection totale après test réel (3s)"
+                  subtitle="{sampleResult.encoderUsed}{sampleResult.targetWidth && sampleResult.targetHeight ? ` · ${sampleResult.targetWidth}×${sampleResult.targetHeight} px` : ''}"
+                  isEstimate={true}
+                />
                 {#if sampleResult.warningMessage}
                   <p class="estimate-note warn">{sampleResult.warningMessage}</p>
+                {/if}
+                {#if sampleResult.beforeFrameDataUrl && sampleResult.afterFrameDataUrl}
+                  <BeforeAfterSlider
+                    beforeSrc={sampleResult.beforeFrameDataUrl}
+                    afterSrc={sampleResult.afterFrameDataUrl}
+                    beforeLabel="Avant (Original)"
+                    afterLabel={effectiveVideoOp === 'edit' ? 'Après (Modifié)' : 'Après (Compressé)'}
+                    beforeMeta={fmtBytes(sampleResult.sampleSourceBytes)}
+                    afterMeta="{fmtBytes(sampleResult.sampleOutputBytes)} ({sampleResult.encoderUsed})"
+                  />
                 {/if}
               {/if}
             </div>
@@ -1208,6 +1401,13 @@
       </div>
 
       {#if resultText}
+        {#if lastBeforeBytes > 0 && lastAfterBytes > 0}
+          <SizeDeltaBanner
+            beforeBytes={lastBeforeBytes}
+            afterBytes={lastAfterBytes}
+            label="Bilan de taille (Avant → Après)"
+          />
+        {/if}
         <div class="result-banner" class:warn={resultIncreased}>
           {#if resultIncreased}
             <AlertTriangle size={16} />

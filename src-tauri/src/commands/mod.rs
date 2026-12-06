@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod batch;
 pub mod image;
 pub mod latex;

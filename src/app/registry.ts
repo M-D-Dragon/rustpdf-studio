@@ -9,6 +9,7 @@ const pdfLoader: LazyViewLoader = () => import('$lib/modules/pdf/PdfWorkbench.sv
 const imageLoader: LazyViewLoader = () => import('$lib/modules/image/ImageWorkbench.svelte');
 const mediaLoader: LazyViewLoader = () => import('$lib/modules/media/MediaWorkbench.svelte');
 const officeLoader: LazyViewLoader = () => import('$lib/modules/office/OfficeWorkbench.svelte');
+const archiveLoader: LazyViewLoader = () => import('$lib/modules/archive/ArchiveWorkbench.svelte');
 
 const toolViewLoaders: Record<string, LazyViewLoader> = {
   // PDF separated workbenches
@@ -25,15 +26,21 @@ const toolViewLoaders: Record<string, LazyViewLoader> = {
   'pdf.metadata': pdfLoader,
   'pdf.export_text': pdfLoader,
   'pdf.extract_images': pdfLoader,
+  'pdf.compare': pdfLoader,
 
   // Video separated workbenches
   'video.compress': mediaLoader,
   'video.convert': mediaLoader,
   'video.trim': mediaLoader,
   'video.resize': mediaLoader,
+  'video.edit': mediaLoader,
   'video.gif': mediaLoader,
   'video.frames': mediaLoader,
   'video.extract_audio': mediaLoader,
+  'video.merge': mediaLoader,
+  'video.mute': mediaLoader,
+  'video.enhance': mediaLoader,
+  'video.subtitles': mediaLoader,
   'media.video': mediaLoader,
 
   // Audio separated workbenches
@@ -59,9 +66,10 @@ const toolViewLoaders: Record<string, LazyViewLoader> = {
   'office.pdfa': officeLoader,
   'office.convert': officeLoader,
 
-  // LaTeX & Batch
+  // LaTeX, Batch & Archives
   'latex.studio': () => import('$lib/modules/latex/LatexStudio.svelte'),
   'batch.queue': () => import('$lib/modules/batch/BatchWorkbench.svelte'),
+  'storage.zip_extract': archiveLoader,
 };
 
 export function resolveToolViewLoader(toolId: string): LazyViewLoader {

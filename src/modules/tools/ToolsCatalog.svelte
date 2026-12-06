@@ -28,6 +28,10 @@
       title: 'Traitement par lots (Batch)',
       guide: 'Compressez ou convertissez toute une file de vidéos (720p/GPU), PDF, images ou pistes audio en un clic.',
     },
+    archive: {
+      title: 'Archives & ZIP (Économie SSD)',
+      guide: 'Décompressez de gros projets ZIP tout en libérant l’espace disque du ZIP au fur et à mesure, sans doubler la taille sur votre SSD.',
+    },
     office: {
       title: 'Office',
       guide: 'Convertissez CSV, Markdown, Word, Excel, PowerPoint et PDF/A en choisissant le moteur adapté.',
@@ -48,6 +52,7 @@
     'pdf',
     'image',
     'batch',
+    'archive',
     'office',
     'latex',
     'projects',

@@ -13,6 +13,7 @@
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
+  import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, RotateCw, Trash2, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -24,6 +25,11 @@
   let compareReport = $state<PdfCompareReport | null>(null);
   let replaceOriginal = $state(false);
   let estimate = $state<PdfEstimate | null>(null);
+  let lastCompressReport = $state<{
+    originalBytes: number;
+    compressedBytes: number;
+    prunedObjects: number;
+  } | null>(null);
 
   // Security options
   let secMode = $state<'protect' | 'unlock'>('protect');
@@ -329,6 +335,11 @@
           if (!useReplace && !out) break;
           const r = await api.pdfCompress(files[0], out, useReplace);
           lastOutputPath = r.outputPath;
+          lastCompressReport = {
+            originalBytes: r.originalBytes,
+            compressedBytes: r.compressedBytes,
+            prunedObjects: r.prunedObjects,
+          };
           resultText = `Gain ${r.savedPercent}% (${r.originalBytes} → ${r.compressedBytes} octets, ${r.prunedObjects} objets purgés) → ${r.outputPath}`;
           break;
         }
@@ -823,6 +834,14 @@
               <span>· {pageOrder.length} page(s) conservée(s)</span>
             {/if}
           </div>
+          {#if tool.id === 'pdf.compress' && estimate.inputBytes > 0}
+            <SizeDeltaBanner
+              beforeBytes={estimate.inputBytes}
+              afterBytes={Math.round((estimate.estimatedMinBytes + estimate.estimatedMaxBytes) / 2)}
+              label="Projection de compression PDF"
+              isEstimate={true}
+            />
+          {/if}
         </div>
       {/if}
 
@@ -847,6 +866,14 @@
       </div>
 
       {#if resultText}
+        {#if lastCompressReport}
+          <SizeDeltaBanner
+            beforeBytes={lastCompressReport.originalBytes}
+            afterBytes={lastCompressReport.compressedBytes}
+            label="Compression PDF terminée"
+            subtitle="{lastCompressReport.prunedObjects} objets orphelins purgés"
+          />
+        {/if}
         <div class="result-banner">
           <CheckCircle2 size={16} />
           <span style="flex:1">{resultText}</span>

@@ -231,7 +231,7 @@ pub fn render_page_preview_base64(
         .write_to(&mut png_bytes, ImageFormat::Png)
         .map_err(|e| AppError::Processing(e.to_string()))?;
 
-    let b64 = encode_base64(&png_bytes.into_inner());
+    let b64 = crate::storage::encode_base64(&png_bytes.into_inner());
     Ok((total, format!("data:image/png;base64,{b64}")))
 }
 
@@ -398,27 +398,4 @@ pub fn compare_pdfs(left_path: &Path, right_path: &Path) -> AppResult<PdfCompare
         summary,
         pages: page_diffs,
     })
-}
-
-fn encode_base64(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-        out.push(TABLE[b0 >> 2] as char);
-        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[b2 & 0x3f] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }

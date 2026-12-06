@@ -101,6 +101,14 @@ export const toolGuides: Record<string, ToolGuide> = {
     ],
     tips: ['Compatible multi-vidéos en parallèle.'],
   },
+  'video.edit': {
+    what: 'Recadrez (16:9, 9:16 Vertical, 1:1, 4:3), pivotez à 90°/180°/270°, inversez (miroir H/V) ou ajustez la vitesse (0.5×–2×) avec accélération GPU.',
+    steps: [
+      'Glissez une ou plusieurs vidéos.',
+      'Choisissez le recadrage, la rotation/miroir et la vitesse voulue puis lancez.',
+    ],
+    tips: ['Le format 9:16 Vertical adapte automatiquement une vidéo horizontale pour TikTok/Shorts/Reels.'],
+  },
 
   // Audio
   'audio.convert': {
@@ -339,6 +347,16 @@ export const toolGuides: Record<string, ToolGuide> = {
     what: 'Éditeur LaTeX avec coloration syntaxique, 12 modèles, aperçu structuré et compilation PDF.',
     steps: ['Choisissez un modèle ou rédigez, puis compilez en PDF via Tectonic/MiKTeX.'],
     tips: ['Sauvegardez avec historique des versions dans Mes Projets.'],
+  },
+  'storage.zip_extract': {
+    what: 'Décompresse une archive .zip de grande taille en tronquant progressivement le .zip pendant l’extraction puis en le supprimant (zéro double espace sur SSD).',
+    steps: [
+      'Sélectionnez votre archive .zip (ex: projet de 1 Go → 1.5 Go extraits).',
+      'Vérifiez le comparatif SSD (Pic classique vs Mode Économie SSD) et cliquez sur Décompresser.',
+    ],
+    tips: [
+      'Sur un SSD presque plein, ce mode évite d’avoir besoin de 2.5 Go libres pour un ZIP de 1 Go.',
+    ],
   },
   'projects.workspace': {
     what: 'Organise vos documents LaTeX et pièces jointes en projets locaux dans SQLite.',

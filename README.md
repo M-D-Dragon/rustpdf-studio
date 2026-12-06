@@ -53,6 +53,8 @@ rustpdf-studio/
 - **Images** : `image` (compression, conversion PNG/JPEG/WebP/BMP/TIFF, redimensionnement Lanczos3, recadrage, rotation/miroir, filtres, luminosité/contraste/saturation/netteté, collages en grille, détourage chromatique BFS local).
 - **Office natif** : `CSV ↔ PDF`, `Markdown/TXT → PDF`, `DOCX → PDF` (extraction OOXML native) et `PDF → DOCX` (texte éditable ou fidélité visuelle).
 - **Traitement par lots (14 modes)** : compression/optimisation vidéo GPU, suppression audio, amélioration vidéo, audio normalisé EBU R128, PDF (compression, filigrane, chiffrement AES-128, export texte), Images (conversion, redim/rotation, filtres, détourage) et Office → PDF.
+- **Stockage & Dézippeur Économe SSD (`storage.zip_extract`)** : extraction de fichiers `.zip` volumineux par troncature progressive sur disque (libère l’espace au fur et à mesure, pic proche de la taille extraite seule) + suppression automatique finale de l’archive.
+- **Comparateur Avant / Après & Bilan de Poids** : curseur interactif avant/après sur Images et extraits Vidéo, et affichage direct du delta de poids (`50.0 Mo → 20.0 Mo | -30.0 Mo`).
 - **Mises à jour intégrées** : détection et installation de nouvelles versions **Stable** et **Nightly** via GitHub Releases.
 - **Base de données** : SQLite 3 (`rusqlite` `bundled`, mode WAL) avec stockage dédupliqué SHA-256 des pièces jointes sur disque.
 

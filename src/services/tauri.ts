@@ -9,6 +9,7 @@ export type ModuleCategory =
   | 'office'
   | 'latex'
   | 'batch'
+  | 'archive'
   | 'projects';
 
 export interface GpuMediaCapabilities {
@@ -329,6 +330,56 @@ export interface ImageOutputInfo {
   height: number;
 }
 
+export interface ImageComparePreview {
+  beforeBytes: number;
+  afterBytes: number;
+  savedBytes: number;
+  width: number;
+  height: number;
+  beforeDataUrl: string;
+  afterDataUrl: string;
+}
+
+export interface ZipExtractOptions {
+  lowSsdMode: boolean;
+  deleteZipAfter: boolean;
+  createSubfolder: boolean;
+}
+
+export interface ZipEntryPreview {
+  name: string;
+  compressedBytes: number;
+  uncompressedBytes: number;
+  isDir: boolean;
+}
+
+export interface ZipArchiveSummary {
+  fileName: string;
+  zipBytes: number;
+  entryCount: number;
+  fileCount: number;
+  uncompressedBytes: number;
+  estimatedPeakStandardBytes: number;
+  estimatedPeakLowSsdBytes: number;
+  ssdSavedBytes: number;
+  availableDiskBytes: number;
+  fitsStandard: boolean;
+  fitsLowSsd: boolean;
+  topEntries: ZipEntryPreview[];
+}
+
+export interface ZipExtractReport {
+  outputDir: string;
+  filesExtracted: number;
+  zipBytesInitial: number;
+  uncompressedBytes: number;
+  standardPeakBytes: number;
+  observedPeakBytes: number;
+  peakSsdSavedBytes: number;
+  zipDeleted: boolean;
+  lowSsdUsed: boolean;
+}
+
 export interface ProjectVersion {
   id: number;
   projectId: string;
@@ -406,6 +457,13 @@ export interface VideoOptions {
   targetHeight?: number | null;
   fps?: number | null;
   skipIfLarger?: boolean | null;
+  compressionLevel?: string | null;
+  targetSizeMb?: number | null;
+  cropAspect?: string | null;
+  rotateDeg?: number | null;
+  flipH?: boolean | null;
+  flipV?: boolean | null;
+  playbackSpeed?: number | null;
 }
 
 export interface VideoCompressSampleResult {
@@ -414,10 +472,14 @@ export interface VideoCompressSampleResult {
   sampleOutputBytes: number;
   deltaPercent: number;
   estimatedFinalBytes: number;
+  sourceTotalBytes: number;
+  estimatedSavedBytes: number;
   targetWidth: number | null;
   targetHeight: number | null;
   encoderUsed: string;
   warningMessage: string | null;
+  beforeFrameDataUrl: string | null;
+  afterFrameDataUrl: string | null;
 }
 
 export interface VideoBatchTask {
@@ -696,6 +758,8 @@ export const api = {
       keepAspect,
       rotateDeg,
     }),
+  imagePreviewCompare: (input: string, options: ImageTransformOptions) =>
+    invoke<ImageComparePreview>('image_preview_compare', { input, options }),
   imageProcess: (
     input: string,
     outputPath: string | null,
@@ -784,6 +848,11 @@ export const api = {
   ) => invoke<VideoBatchReport>('video_process_batch', { tasks, outputDir, parallelism, toolId }),
   videoMerge: (inputs: string[], outputPath: string, options: VideoOptions, toolId?: string) =>
     invoke<string>('video_merge', { inputs, outputPath, toolId, options }),
+
+  // Archive / Low-SSD ZIP extraction
+  zipInspect: (input: string) => invoke<ZipArchiveSummary>('zip_inspect', { input }),
+  zipExtract: (input: string, outputDir: string, options: ZipExtractOptions) =>
+    invoke<ZipExtractReport>('zip_extract', { input, outputDir, options }),
 
   // Phase 6: Office
   officeGetStatus: () => invoke<OfficeEnginesStatus>('office_get_status'),

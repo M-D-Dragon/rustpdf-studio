@@ -414,12 +414,9 @@ pub async fn batch_run(
                     codec: options.codec.clone(),
                     hw_mode: options.hw_mode.clone(),
                     speed_preset: options.speed_preset.clone(),
-                    fast_trim: None,
-                    start_sec: None,
-                    duration_sec: None,
                     target_height: options.target_height,
-                    fps: None,
                     skip_if_larger: Some(true),
+                    ..Default::default()
                 };
                 let app_c = app.clone();
                 let jid = job.id.clone();

@@ -1,8 +1,9 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::image::{
-    build_collage, estimate_image, process_image, remove_background_chroma, run_ocr,
-    CollageOptions, ImageEstimate, ImageOutputInfo, ImageTransformOptions,
+    build_collage, estimate_image, preview_image_compare, process_image, remove_background_chroma,
+    run_ocr, CollageOptions, ImageComparePreview, ImageEstimate, ImageOutputInfo,
+    ImageTransformOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -293,6 +294,24 @@ pub async fn image_ocr(
         &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
     )?;
     tokio::task::spawn_blocking(move || run_ocr(&in_path, &lang, &settings))
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn image_preview_compare(
+    input: String,
+    options: ImageTransformOptions,
+    state: State<'_, AppState>,
+) -> AppResult<ImageComparePreview> {
+    let settings = state.current_settings();
+    let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(
+        &in_path,
+        &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
+    )?;
+    let tmp = PathBuf::from(&settings.temp_dir);
+    tokio::task::spawn_blocking(move || preview_image_compare(&in_path, &options, &tmp))
         .await
         .map_err(|e| AppError::Processing(e.to_string()))?
 }

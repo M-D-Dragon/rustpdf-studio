@@ -19,6 +19,7 @@ export type NavSection =
   | 'office'
   | 'latex'
   | 'batch'
+  | 'archive'
   | 'projects'
   | 'history'
   | 'settings';

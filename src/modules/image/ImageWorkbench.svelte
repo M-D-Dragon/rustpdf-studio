@@ -1,12 +1,14 @@
 <script lang="ts">
   import { save } from '@tauri-apps/plugin-dialog';
   import { appStore } from '$lib/stores/app.svelte';
-  import { api, formatBackendError, type ImageEstimate } from '$lib/services/tauri';
+  import { api, formatBackendError, type ImageComparePreview, type ImageEstimate } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
-  import { ArrowLeft, Play, CheckCircle2, FolderOpen } from 'lucide-svelte';
+  import BeforeAfterSlider from '$lib/components/BeforeAfterSlider.svelte';
+  import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
+  import { ArrowLeft, Play, CheckCircle2, FolderOpen, Eye } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
@@ -16,6 +18,10 @@
   let ocrResult = $state<string | null>(null);
   let replaceOriginal = $state(false);
   let estimate = $state<ImageEstimate | null>(null);
+  let comparePreview = $state<ImageComparePreview | null>(null);
+  let previewLoading = $state(false);
+  let lastBeforeBytes = $state(0);
+  let lastAfterBytes = $state(0);
 
   // Transform state
   let outputFormat = $state('webp');
@@ -63,6 +69,29 @@
     lastOutputPath = null;
     ocrResult = null;
     estimate = null;
+    comparePreview = null;
+    lastBeforeBytes = 0;
+    lastAfterBytes = 0;
+  });
+
+  $effect(() => {
+    void [
+      files[0],
+      outputFormat,
+      quality,
+      resizeWidth,
+      resizeHeight,
+      keepAspect,
+      rotateDeg,
+      flipH,
+      flipV,
+      filter,
+      brightness,
+      contrast,
+      saturation,
+      sharpen,
+    ];
+    comparePreview = null;
   });
 
   $effect(() => {
@@ -93,6 +122,34 @@
     };
   });
 
+  async function runComparePreview() {
+    if (!files[0] || !isTransformTool) return;
+    previewLoading = true;
+    comparePreview = null;
+    try {
+      comparePreview = await api.imagePreviewCompare(files[0], {
+        outputFormat,
+        quality,
+        resizeWidth: resizeWidth || null,
+        resizeHeight: resizeHeight || null,
+        keepAspect,
+        crop: null,
+        rotateDeg,
+        flipHorizontal: flipH,
+        flipVertical: flipV,
+        filter,
+        brightness,
+        contrast,
+        saturation,
+        sharpen,
+      });
+    } catch (err) {
+      appStore.notify('error', 'Aperçu impossible', formatBackendError(err));
+    } finally {
+      previewLoading = false;
+    }
+  }
+
   async function run() {
     if (!tool || files.length === 0) {
       appStore.notify('warning', 'Sélectionnez au moins une image');
@@ -102,6 +159,8 @@
     resultText = null;
     lastOutputPath = null;
     ocrResult = null;
+    lastBeforeBytes = 0;
+    lastAfterBytes = 0;
     const useReplace = replaceOriginal && canReplaceInPlace;
     try {
       if (tool.id === 'image.ocr') {
@@ -140,6 +199,8 @@
           useReplace
         );
         lastOutputPath = info.outputPath;
+        lastBeforeBytes = estimate?.inputBytes ?? 0;
+        lastAfterBytes = info.outputBytes;
         resultText = useReplace
           ? `Image remplacée directement (${info.width}×${info.height} px, ${fmtBytes(info.outputBytes)}) → ${info.outputPath}`
           : `${info.width}×${info.height} px (${fmtBytes(info.outputBytes)}) → ${info.outputPath}`;
@@ -163,6 +224,8 @@
         }
         const info = await api.imageRemoveBg(files[0], out, bgTolerance, useReplace);
         lastOutputPath = info.outputPath;
+        lastBeforeBytes = estimate?.inputBytes ?? 0;
+        lastAfterBytes = info.outputBytes;
         resultText = useReplace
           ? `Image détourée et remplacée (PNG RGBA ${info.width}×${info.height}) → ${info.outputPath}`
           : `Arrière-plan supprimé (PNG RGBA ${info.width}×${info.height}) → ${info.outputPath}`;
@@ -328,6 +391,44 @@
               · {tool.id === 'image.remove_bg' ? 'PNG RGBA' : outputFormat.toUpperCase()}
             </span>
           </div>
+          <SizeDeltaBanner
+            beforeBytes={estimate.inputBytes}
+            afterBytes={Math.round((estimate.estimatedMinBytes + estimate.estimatedMaxBytes) / 2)}
+            label="Estimation de gain avant validation"
+            isEstimate={true}
+          />
+          {#if isTransformTool}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;flex-wrap:wrap;">
+              <span style="font-size:12px;color:var(--text-secondary)">
+                Comparer visuellement Avant / Après et mesurer le poids exact :
+              </span>
+              <button
+                type="button"
+                class="btn btn-secondary btn-xs"
+                disabled={busy || previewLoading}
+                onclick={runComparePreview}
+              >
+                <Eye size={13} />
+                {previewLoading ? 'Rendu en cours...' : 'Aperçu Avant / Après & Poids exact'}
+              </button>
+            </div>
+            {#if comparePreview}
+              <SizeDeltaBanner
+                beforeBytes={comparePreview.beforeBytes}
+                afterBytes={comparePreview.afterBytes}
+                label="Mesure réelle exacte (encodeur)"
+                subtitle="{comparePreview.width}×{comparePreview.height} px · {outputFormat.toUpperCase()}"
+              />
+              <BeforeAfterSlider
+                beforeSrc={comparePreview.beforeDataUrl}
+                afterSrc={comparePreview.afterDataUrl}
+                beforeLabel="Avant (Original)"
+                afterLabel="Après ({outputFormat.toUpperCase()} q{quality})"
+                beforeMeta={fmtBytes(comparePreview.beforeBytes)}
+                afterMeta="{fmtBytes(comparePreview.afterBytes)} · {comparePreview.width}×{comparePreview.height} px"
+              />
+            {/if}
+          {/if}
         </div>
       {:else if tool.id === 'image.collage' && files.length > 0}
         {@const cols = Math.min(columns, files.length)}
@@ -377,6 +478,13 @@
       </div>
 
       {#if resultText}
+        {#if lastBeforeBytes > 0 && lastAfterBytes > 0}
+          <SizeDeltaBanner
+            beforeBytes={lastBeforeBytes}
+            afterBytes={lastAfterBytes}
+            label="Bilan de taille (Avant → Après)"
+          />
+        {/if}
         <div class="result-banner">
           <CheckCircle2 size={16} />
           <span style="flex:1">{resultText}</span>

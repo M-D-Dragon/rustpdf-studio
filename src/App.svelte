@@ -44,6 +44,8 @@
     <ToolsCatalog categoryFilter="latex" />
   {:else if appStore.activeSection === 'batch'}
     <ToolsCatalog categoryFilter="batch" />
+  {:else if appStore.activeSection === 'archive'}
+    <ToolsCatalog categoryFilter="archive" />
   {:else if appStore.activeSection === 'projects'}
     <ProjectsView />
   {:else if appStore.activeSection === 'history'}

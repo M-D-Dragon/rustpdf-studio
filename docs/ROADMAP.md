@@ -77,6 +77,17 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.8.0 — Compression Calibrée, Comparateur Visuel Avant/Après, Éditeur Vidéo & Dézippage Économe SSD *(Accompli)*
+- **Compression Vidéo Avancée (`video.compress`)** : profils de compression rapides (*Léger* CRF 21, *Équilibré* CRF 26, *Fort* CRF 31 + audio AAC 96k, ou *Personnalisé*) et **Poids cible max en Mo** (`targetSizeMb`) calculant automatiquement `-b:v`, `-maxrate` et `-bufsize` FFmpeg pour respecter la taille voulue sans jamais sur-alourdir.
+- **Éditeur Vidéo complet (`video.edit`)** : recadrage de ratio (`16:9`, `9:16` Vertical Shorts/Reels, `1:1` Carré, `4:3`), rotation (`0°`/`90°`/`180°`/`270°`), miroir horizontal/vertical et vitesse de lecture (`0.5×` à `2.0×` via `setpts` + `atempo`) accélérés GPU/CPU.
+- **Affichage Delta & Comparateur Visuel Avant / Après (`SizeDeltaBanner` & `BeforeAfterSlider`)** :
+  - Bannière directe de gain ou d'alerte (`50.0 Mo  ───►  20.0 Mo` · `-30.0 Mo (-60%)`) sur les ateliers Vidéo, Image, PDF Compress et Traitement par lots.
+  - Curseur interactif glissant et vue côte à côte **Avant / Après** sur images réelles (via `image_preview_compare`) et sur extraits vidéo 3s (frames avant/après de `video_preview_compress`).
+- **Dézippeur Économe SSD + Suppression Auto (`storage.zip_extract` — 100 % Natif Rust)** :
+  - Pensé pour les disques SSD presque pleins (ex. un `.zip` de 1,0 Go décompressant 1,5 Go sans exiger 2,5 Go d'espace libre) : lecture du répertoire central, extraction en ordre décroissant de `header_start`, **troncature progressive du `.zip` sur disque (`File::set_len`)** au fil de l'extraction (tous les 2 Mo libérés) et suppression finale automatique de l'archive, avec protection anti ZIP-Slip et anti-liens symboliques.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

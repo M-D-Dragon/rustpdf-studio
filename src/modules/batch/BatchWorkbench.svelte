@@ -12,6 +12,7 @@
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
+  import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
   import { ArrowLeft, Play, CheckCircle2, AlertTriangle, FolderOpen } from 'lucide-svelte';
 
   type BatchMode =
@@ -437,6 +438,14 @@
           report.totalInputBytes > 0 && report.totalOutputBytes > 0
             ? Math.round(((report.totalOutputBytes - report.totalInputBytes) / report.totalInputBytes) * 100)
             : 0}
+        {#if report.totalInputBytes > 0 && report.totalOutputBytes > 0}
+          <SizeDeltaBanner
+            beforeBytes={report.totalInputBytes}
+            afterBytes={report.totalOutputBytes}
+            label="Bilan total du lot"
+            subtitle="{report.succeeded}/{report.totalFiles} fichier(s) traité(s)"
+          />
+        {/if}
         <div class="result-banner" class:warn={pctDiff > 0}>
           {#if pctDiff > 0}
             <AlertTriangle size={16} />

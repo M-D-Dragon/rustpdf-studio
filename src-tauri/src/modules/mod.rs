@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod image;
 pub mod latex;
 pub mod media;
@@ -21,6 +22,7 @@ pub enum ModuleCategory {
     Office,
     Latex,
     Batch,
+    Archive,
     Projects,
 }
 
@@ -287,6 +289,18 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             category: Video,
             icon: "AudioLines",
             dependencies: &["FFmpeg"],
+            backend_commands: &["video_process", "video_process_batch"],
+            availability: Ready,
+            availability_note: None,
+            featured: false,
+        }),
+        desc(DescSpec {
+            id: "video.edit",
+            name: "Recadrer, Pivoter & Vitesse Vidéo",
+            description: "Crop 9:16 / 16:9 / 1:1 / 4:3, rotation 90°/180°/270°, miroir et vitesse 0.5×–2×.",
+            category: Video,
+            icon: "SlidersHorizontal",
+            dependencies: &["FFmpeg + GPU"],
             backend_commands: &["video_process", "video_process_batch"],
             availability: Ready,
             availability_note: None,
@@ -705,6 +719,19 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             icon: "FileCode2",
             dependencies: &["tectonic / pdflatex (optionnel)"],
             backend_commands: &["latex_compile", "latex_status", "latex_templates"],
+            availability: Ready,
+            availability_note: None,
+            featured: true,
+        }),
+        desc(DescSpec {
+            id: "storage.zip_extract",
+            name: "Décompresser ZIP (Économie SSD)",
+            description:
+                "Extrayez de gros ZIP en réduisant l'archive au fur et à mesure puis en la supprimant (zéro double occupation SSD).",
+            category: Archive,
+            icon: "FolderArchive",
+            dependencies: &["zip natif Rust (0 moteur externe)"],
+            backend_commands: &["zip_inspect", "zip_extract"],
             availability: Ready,
             availability_note: None,
             featured: true,

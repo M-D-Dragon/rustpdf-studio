@@ -41,6 +41,18 @@ pub struct ImageOutputInfo {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ImageComparePreview {
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub saved_bytes: i64,
+    pub width: u32,
+    pub height: u32,
+    pub before_data_url: String,
+    pub after_data_url: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImageEstimate {
     pub input_bytes: u64,
     pub source_width: u32,
@@ -495,6 +507,59 @@ pub fn run_ocr(input: &Path, lang: &str, settings: &AppSettings) -> AppResult<St
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Applies all requested image transforms to a temp output to report exact bytes + Before/After Data URLs.
+pub fn preview_image_compare(
+    input: &Path,
+    opts: &ImageTransformOptions,
+    temp_dir: &Path,
+) -> AppResult<ImageComparePreview> {
+    let before_bytes = std::fs::metadata(input)?.len();
+    let orig_img = image::open(input)
+        .map_err(|e| AppError::Processing(format!("lecture image échouée : {e}")))?;
+
+    let ws = crate::storage::TempWorkspace::create(temp_dir, "imgprev")?;
+    let clean_ext = opts
+        .output_format
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let ext = if clean_ext.is_empty() {
+        "webp".to_string()
+    } else {
+        clean_ext
+    };
+    let out_file = ws.child(&format!("after.{ext}"));
+    let info = process_image(input, &out_file, opts)?;
+
+    let before_thumb = orig_img.resize(760, 760, FilterType::Triangle);
+    let after_img = image::open(&out_file).unwrap_or_else(|_| orig_img.clone());
+    let after_thumb = after_img.resize(760, 760, FilterType::Triangle);
+
+    let to_jpeg_url = |dimg: &DynamicImage| -> AppResult<String> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        dimg.to_rgb8()
+            .write_to(&mut cursor, ImageFormat::Jpeg)
+            .map_err(|e| AppError::Processing(e.to_string()))?;
+        Ok(format!(
+            "data:image/jpeg;base64,{}",
+            crate::storage::encode_base64(&cursor.into_inner())
+        ))
+    };
+
+    let before_data_url = to_jpeg_url(&before_thumb)?;
+    let after_data_url = to_jpeg_url(&after_thumb)?;
+
+    Ok(ImageComparePreview {
+        before_bytes,
+        after_bytes: info.output_bytes,
+        saved_bytes: (before_bytes as i64) - (info.output_bytes as i64),
+        width: info.width,
+        height: info.height,
+        before_data_url,
+        after_data_url,
+    })
 }
 
 #[cfg(test)]
