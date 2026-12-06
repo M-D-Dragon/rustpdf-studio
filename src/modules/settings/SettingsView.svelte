@@ -136,14 +136,19 @@
     }
   }
 
-  async function launchAppUpdate(urlOverride?: string, nameOverride?: string) {
+  async function launchAppUpdate(
+    urlOverride?: string,
+    nameOverride?: string,
+    shaOverride?: string | null
+  ) {
     const info = appStore.updateInfo;
     const url = urlOverride ?? info?.assetUrl;
     const name = nameOverride ?? info?.assetName;
+    const sha = shaOverride !== undefined ? shaOverride : info?.assetSha256;
     if (!url || !name) return;
     installingAppUpdate = true;
     try {
-      const downloaded = await api.installAppUpdate(url, name);
+      const downloaded = await api.installAppUpdate(url, name, sha ?? null);
       appStore.notify(
         'success',
         'Installateur téléchargé et lancé',
@@ -444,7 +449,7 @@
                     type="button"
                     class="btn btn-secondary btn-xs"
                     disabled={installingAppUpdate}
-                    onclick={() => launchAppUpdate(upd.altAssetUrl!, upd.altAssetName!)}
+                    onclick={() => launchAppUpdate(upd.altAssetUrl!, upd.altAssetName!, upd.altAssetSha256)}
                   >
                     <Download size={13} /> {upd.altAssetName}
                   </button>

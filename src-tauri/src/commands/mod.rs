@@ -300,12 +300,21 @@ pub async fn check_app_update(
 pub async fn install_app_update(
     asset_url: String,
     asset_name: String,
+    expected_sha256: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<String> {
     let settings = state.current_settings();
     let tmp = PathBuf::from(&settings.temp_dir);
-    download_and_launch_installer(asset_url, asset_name, &tmp, app, state.jobs.clone()).await
+    download_and_launch_installer(
+        asset_url,
+        asset_name,
+        expected_sha256,
+        &tmp,
+        app,
+        state.jobs.clone(),
+    )
+    .await
 }
 
 #[tauri::command]

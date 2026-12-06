@@ -112,10 +112,10 @@
     }
   }
 
-  async function installUpdate(url: string, name: string) {
+  async function installUpdate(url: string, name: string, sha256?: string | null) {
     updatingApp = true;
     try {
-      const path = await api.installAppUpdate(url, name);
+      const path = await api.installAppUpdate(url, name, sha256 ?? null);
       appStore.notify('success', 'Installateur prêt et lancé', path);
     } catch (e) {
       appStore.notify('error', 'Mise à jour échouée', formatBackendError(e));
@@ -482,7 +482,7 @@
                   type="button"
                   class="btn {upd.updateAvailable ? 'btn-primary' : 'btn-secondary'} btn-xs"
                   disabled={updatingApp}
-                  onclick={() => installUpdate(upd.assetUrl!, upd.assetName!)}
+                  onclick={() => installUpdate(upd.assetUrl!, upd.assetName!, upd.assetSha256)}
                 >
                   <Download size={13} />
                   {updatingApp
@@ -497,7 +497,7 @@
                   type="button"
                   class="btn btn-secondary btn-xs"
                   disabled={updatingApp}
-                  onclick={() => installUpdate(upd.altAssetUrl!, upd.altAssetName!)}
+                  onclick={() => installUpdate(upd.altAssetUrl!, upd.altAssetName!, upd.altAssetSha256)}
                 >
                   <Download size={13} /> {upd.altAssetName}
                 </button>

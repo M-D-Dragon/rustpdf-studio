@@ -234,9 +234,11 @@ export interface AppUpdateInfo {
   assetName: string | null;
   assetUrl: string | null;
   assetSizeBytes: number;
+  assetSha256?: string | null;
   altAssetName: string | null;
   altAssetUrl: string | null;
   altAssetSizeBytes: number;
+  altAssetSha256?: string | null;
   installInfo: AppInstallInfo;
   statusMessage: string;
 }
@@ -689,8 +691,8 @@ export const api = {
     invoke<EngineInstallResult>('install_external_engine', { engineId, upgrade }),
   checkAppUpdate: (channelOverride?: string | null, repoOverride?: string | null) =>
     invoke<AppUpdateInfo>('check_app_update', { channelOverride, repoOverride }),
-  installAppUpdate: (assetUrl: string, assetName: string) =>
-    invoke<string>('install_app_update', { assetUrl, assetName }),
+  installAppUpdate: (assetUrl: string, assetName: string, expectedSha256?: string | null) =>
+    invoke<string>('install_app_update', { assetUrl, assetName, expectedSha256 }),
   getAppInstallInfo: () => invoke<AppInstallInfo>('get_app_install_info'),
   uninstallApp: () => invoke<string>('uninstall_app'),
   getHardwareInfo: () => invoke<SystemHardwareInfo>('get_hardware_info'),

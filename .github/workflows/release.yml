@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag de release (ex: v0.8.2)'
+        description: 'Tag de release (ex: v0.8.3)'
         required: true
-        default: 'v0.8.2'
+        default: 'v0.8.3'
         type: string
 
 permissions:
@@ -42,8 +42,24 @@ jobs:
           cd src-tauri
           cargo test
 
-      - name: Build Tauri application & installers
-        run: pnpm tauri build
+      - name: Build Tauri MSI & Portable ZIP + SHA256SUMS
+        shell: pwsh
+        run: |
+          pnpm tauri build
+          $ver = (Get-Content package.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path src-tauri/target/release/bundle/portable | Out-Null
+          $zip = "src-tauri/target/release/bundle/portable/RustPDF.Studio_${ver}_windows-x64-portable.zip"
+          Compress-Archive -Path "src-tauri/target/release/rustpdf-studio.exe" -DestinationPath $zip -Force
+          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*_${ver}_*.msi" | Select-Object -First 1
+          if (-not $msi) { $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
+          $sums = @()
+          if ($msi) {
+            $h = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$h  $($msi.Name.Replace(' ', '.'))"
+          }
+          $hz = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sums += "$hz  $(Split-Path $zip -Leaf)"
+          $sums | Out-File -FilePath "src-tauri/target/release/bundle/SHA256SUMS.txt" -Encoding ascii
 
       - name: Determine Release Tag
         id: meta
@@ -61,5 +77,6 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/msi/*_x64_en-US.msi
+            src-tauri/target/release/bundle/portable/*.zip
+            src-tauri/target/release/bundle/SHA256SUMS.txt

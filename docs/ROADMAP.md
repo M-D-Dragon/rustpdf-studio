@@ -116,6 +116,13 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.8.3 — Mise à jour Automatique Native (`--finish-update`) & Vérification SHA-256 *(Accompli)*
+- **Architecture inspirée de `craft-launcher`** : suppression du programme d’installation NSIS interactif (« *Already Installed / Uninstall before installing* ») au profit de deux paquets propres : **Windows Installer (`.msi`)** et **Archive Portable autonome (`-windows-x64-portable.zip`)** accompagnés d’un fichier **`SHA256SUMS.txt`**.
+- **Assistant natif Rust de mise à jour (`try_run_update_helper`)** :
+  - Lors d’une mise à jour, l’application télécharge l’artéfact officiel depuis GitHub Releases, vérifie son empreinte **SHA-256**, copie l’exécutable courant en assistant isolé, ferme l’instance active, applique la mise à jour (remplacement binaire atomique sur archive portable ou `msiexec` silencieux/passif avec préservation du contexte `ALLUSERS` sur MSI), puis relance automatiquement l’application mise à jour.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

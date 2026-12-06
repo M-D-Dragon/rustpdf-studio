@@ -1,15 +1,22 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{CancelToken, JobManager, JobStatus, JobUpdate};
 use crate::storage::clean_display_path;
-use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-pub const APP_DISPLAY_VERSION: &str = "0.8.2";
+pub const APP_DISPLAY_VERSION: &str = "0.8.3";
+pub const UPDATE_HELPER_FLAG: &str = "--finish-update";
+
+use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -53,9 +60,11 @@ pub struct AppUpdateInfo {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size_bytes: u64,
+    pub asset_sha256: Option<String>,
     pub alt_asset_name: Option<String>,
     pub alt_asset_url: Option<String>,
     pub alt_asset_size_bytes: u64,
+    pub alt_asset_sha256: Option<String>,
     pub install_info: AppInstallInfo,
     pub status_message: String,
 }
@@ -154,18 +163,22 @@ fn pick_installer_assets<'a>(
         let msi = assets
             .iter()
             .find(|a| a.name.to_ascii_lowercase().ends_with(".msi"));
-        let exe = assets
-            .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-            .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-            });
+        let portable_zip = assets.iter().find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.ends_with(".zip") && (l.contains("portable") || l.contains("windows"))
+        });
         if preferred_kind == "msi" {
-            return (msi.or(exe), if msi.is_some() { exe } else { None });
+            return (
+                msi.or(portable_zip),
+                if msi.is_some() { portable_zip } else { None },
+            );
         }
-        (exe.or(msi), if exe.is_some() { msi } else { None })
+        // For Portable & existing non-MSI installs, prefer atomic portable ZIP binary swap
+        // (zero wizard, zero uninstall dialog, < 0.5s instant swap).
+        (
+            portable_zip.or(msi),
+            if portable_zip.is_some() { msi } else { None },
+        )
     }
     #[cfg(target_os = "macos")]
     {
@@ -186,6 +199,59 @@ fn pick_installer_assets<'a>(
             .find(|a| a.name.to_ascii_lowercase().ends_with(".deb"));
         (appimg.or(deb), if appimg.is_some() { deb } else { None })
     }
+}
+
+fn fetch_sha256_map(assets: &[GhAsset]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(sums_asset) = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+    else {
+        return map;
+    };
+    let mut cmd = Command::new("curl");
+    apply_no_window(&mut cmd);
+    cmd.args([
+        "-fsSL",
+        "-L",
+        "-H",
+        "User-Agent: RustPDF-Studio-Updater",
+        "--max-time",
+        "8",
+        &sums_asset.browser_download_url,
+    ]);
+    let Ok(out) = cmd.output() else {
+        return map;
+    };
+    if !out.status.success() {
+        return map;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(file_raw) = parts.next() else {
+            continue;
+        };
+        let fname = file_raw.trim_start_matches('*');
+        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            map.insert(fname.to_string(), hash.to_ascii_lowercase());
+        }
+    }
+    map
+}
+
+fn compute_file_sha256(path: &Path) -> AppResult<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -387,9 +453,11 @@ pub async fn check_github_update(
                 asset_name: None,
                 asset_url: None,
                 asset_size_bytes: 0,
+                asset_sha256: None,
                 alt_asset_name: None,
                 alt_asset_url: None,
                 alt_asset_size_bytes: 0,
+                alt_asset_sha256: None,
                 install_info,
                 status_message: e.to_string(),
             };
@@ -417,9 +485,11 @@ pub async fn check_github_update(
             asset_name: None,
             asset_url: None,
             asset_size_bytes: 0,
+            asset_sha256: None,
             alt_asset_name: None,
             alt_asset_url: None,
             alt_asset_size_bytes: 0,
+            alt_asset_sha256: None,
             install_info: inst_clone.clone(),
             status_message: msg,
         };
@@ -475,6 +545,9 @@ pub async fn check_github_update(
 
         let newer = is_newer_tag(&cur_clone, &rel.tag_name, &ch_clone);
         let (asset, alt_asset) = pick_installer_assets(&rel.assets, &inst_clone.install_kind);
+        let sha_map = fetch_sha256_map(&rel.assets);
+        let asset_sha256 = asset.and_then(|a| sha_map.get(&a.name).cloned());
+        let alt_asset_sha256 = alt_asset.and_then(|a| sha_map.get(&a.name).cloned());
         let status_message = if newer {
             format!("Nouvelle version {} disponible !", rel.tag_name)
         } else {
@@ -498,9 +571,11 @@ pub async fn check_github_update(
             asset_name: asset.map(|a| a.name.clone()),
             asset_url: asset.map(|a| a.browser_download_url.clone()),
             asset_size_bytes: asset.map(|a| a.size).unwrap_or(0),
+            asset_sha256,
             alt_asset_name: alt_asset.map(|a| a.name.clone()),
             alt_asset_url: alt_asset.map(|a| a.browser_download_url.clone()),
             alt_asset_size_bytes: alt_asset.map(|a| a.size).unwrap_or(0),
+            alt_asset_sha256,
             install_info: inst_clone,
             status_message,
         }
@@ -520,9 +595,11 @@ pub async fn check_github_update(
         asset_name: None,
         asset_url: None,
         asset_size_bytes: 0,
+        asset_sha256: None,
         alt_asset_name: None,
         alt_asset_url: None,
         alt_asset_size_bytes: 0,
+        alt_asset_sha256: None,
         install_info,
         status_message: format!("Erreur interne de vérification : {e}"),
     })
@@ -531,6 +608,7 @@ pub async fn check_github_update(
 pub async fn download_and_launch_installer(
     asset_url: String,
     asset_name: String,
+    expected_sha256: Option<String>,
     temp_dir: &Path,
     app: AppHandle,
     jobs: std::sync::Arc<JobManager>,
@@ -575,6 +653,10 @@ pub async fn download_and_launch_installer(
 
     let dest_clone = dest.clone();
     let url_clone = asset_url.clone();
+    let expected_sha = expected_sha256
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64);
+
     let dl_res = tokio::task::spawn_blocking(move || -> AppResult<()> {
         if token.is_cancelled() {
             return Err(AppError::Cancelled);
@@ -608,6 +690,15 @@ pub async fn download_and_launch_installer(
                 "Fichier téléchargé incomplet ou corrompu".into(),
             ));
         }
+        if let Some(exp) = expected_sha {
+            let got = compute_file_sha256(&dest_clone)?;
+            if got != exp {
+                let _ = std::fs::remove_file(&dest_clone);
+                return Err(AppError::Processing(format!(
+                    "Vérification SHA-256 échouée pour {dest_clone:?} (attendu {exp}, reçu {got})."
+                )));
+            }
+        }
         Ok(())
     })
     .await
@@ -636,7 +727,7 @@ pub async fn download_and_launch_installer(
         JobUpdate {
             status: JobStatus::Completed,
             progress: 96,
-            message: format!("Installation et redémarrage automatique : {clean_name}"),
+            message: format!("Application de la mise à jour & redémarrage : {clean_name}"),
             output_path: Some(clean_dest.clone()),
             error_message: None,
         },
@@ -645,52 +736,49 @@ pub async fn download_and_launch_installer(
     #[cfg(target_os = "windows")]
     {
         let current_pid = std::process::id();
-        let current_exe_str = std::env::current_exe()
-            .ok()
-            .map(|p| clean_display_path(&p))
-            .unwrap_or_default();
-        let escaped_installer = clean_dest.replace('\'', "''");
-        let escaped_exe = current_exe_str.replace('\'', "''");
-        let is_msi = clean_name.to_ascii_lowercase().ends_with(".msi");
+        let current_exe = std::env::current_exe()
+            .map_err(|e| AppError::Processing(format!("exécutable courant introuvable : {e}")))?;
+        let current_exe_str = clean_display_path(&current_exe);
 
-        let install_step = if is_msi {
-            format!(
-                "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '{escaped_installer}', '/passive', '/norestart') -Wait"
-            )
+        let helper_dir = temp_dir.join("update-helper");
+        let _ = std::fs::remove_dir_all(&helper_dir);
+        std::fs::create_dir_all(&helper_dir)?;
+        let helper_exe = helper_dir.join(
+            current_exe
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("rustpdf-studio.exe")),
+        );
+        std::fs::copy(&current_exe, &helper_exe).map_err(|e| {
+            AppError::Processing(format!(
+                "impossible de copier l'assistant de mise à jour : {e}"
+            ))
+        })?;
+
+        let lower = clean_name.to_ascii_lowercase();
+        let step_kind = if lower.ends_with(".msi") {
+            "msi"
+        } else if lower.ends_with(".zip") {
+            "portable-zip"
         } else {
-            format!("Start-Process -FilePath '{escaped_installer}' -ArgumentList '/S' -Wait")
+            "exe"
         };
 
-        let relaunch_script = format!(
-            "$pidToWait = {current_pid}; \
-             Wait-Process -Id $pidToWait -Timeout 20 -ErrorAction SilentlyContinue; \
-             Start-Sleep -Milliseconds 500; \
-             {install_step}; \
-             $candidates = @('{escaped_exe}', \
-               (Join-Path $env:ProgramFiles 'RustPDF Studio\\rustpdf-studio.exe'), \
-               (Join-Path $env:LOCALAPPDATA 'Programs\\RustPDF Studio\\rustpdf-studio.exe'), \
-               (Join-Path $env:LOCALAPPDATA 'RustPDF Studio\\rustpdf-studio.exe')); \
-             $target = $candidates | Where-Object {{ $_ -and (Test-Path $_) }} | Select-Object -First 1; \
-             if ($target) {{ Start-Process -FilePath $target }}"
-        );
-
-        let mut helper = Command::new("powershell.exe");
-        helper.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        helper.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &relaunch_script,
+        let mut cmd = Command::new(&helper_exe);
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        cmd.args([
+            UPDATE_HELPER_FLAG,
+            &current_pid.to_string(),
+            &current_exe_str,
+            step_kind,
+            &clean_dest,
         ]);
-        helper
-            .spawn()
-            .map_err(|e| AppError::Processing(format!("lancement mise à jour échoué : {e}")))?;
+        cmd.spawn().map_err(|e| {
+            AppError::Processing(format!("lancement assistant mise à jour échoué : {e}"))
+        })?;
 
         let app_exit = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(350));
+            std::thread::sleep(Duration::from_millis(250));
             app_exit.exit(0);
         });
     }
@@ -704,6 +792,169 @@ pub async fn download_and_launch_installer(
     }
 
     Ok(clean_dest)
+}
+
+#[cfg(windows)]
+fn detect_msi_scope_args(target_exe: &Path) -> Vec<&'static str> {
+    let exe_str = target_exe.to_string_lossy().to_ascii_lowercase();
+    if exe_str.contains("\\program files") {
+        vec!["ALLUSERS=1"]
+    } else {
+        vec!["ALLUSERS=2", "MSIINSTALLPERUSER=1"]
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_process_exit_and_unlock(pid: u32, target_exe: &Path, is_binary_swap: bool) {
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("Wait-Process -Id {pid} -Timeout 45 -ErrorAction SilentlyContinue"),
+    ]);
+    let _ = cmd.output();
+
+    if is_binary_swap {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(target_exe)
+                .is_ok()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    } else {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(windows)]
+fn apply_portable_zip_swap(zip_path: &Path, target_exe: &Path) -> AppResult<()> {
+    let target_dir = target_exe
+        .parent()
+        .ok_or_else(|| AppError::Processing("dossier cible introuvable".into()))?;
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::Processing(format!("archive mise à jour invalide : {e}")))?;
+
+    let mut found_idx = None;
+    for idx in 0..archive.len() {
+        let entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::Processing(e.to_string()))?;
+        if entry.is_file() {
+            let name = entry.name().unwrap_or_default().to_ascii_lowercase();
+            if name.ends_with("rustpdf-studio.exe") || name.ends_with(".exe") {
+                found_idx = Some(idx);
+                break;
+            }
+        }
+    }
+
+    let idx = found_idx.ok_or_else(|| {
+        AppError::Processing("exécutable introuvable dans l'archive de mise à jour".into())
+    })?;
+    let staged_new = target_dir.join(".rustpdf-studio.new.exe");
+    let backup_old = target_dir.join(".rustpdf-studio.old.exe");
+    let _ = std::fs::remove_file(&staged_new);
+    let _ = std::fs::remove_file(&backup_old);
+
+    {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::Processing(e.to_string()))?;
+        let mut out = std::fs::File::create(&staged_new)?;
+        std::io::copy(&mut entry, &mut out)?;
+        out.sync_all()?;
+    }
+
+    if target_exe.exists() {
+        std::fs::rename(target_exe, &backup_old)?;
+    }
+    if let Err(e) = std::fs::rename(&staged_new, target_exe) {
+        if backup_old.exists() {
+            let _ = std::fs::rename(&backup_old, target_exe);
+        }
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_file(&backup_old);
+    Ok(())
+}
+
+/// Invoked at process startup before initializing UI/single-instance when started as `--finish-update`.
+/// Mirrors craft-launcher's detached helper flow: waits for old PID, swaps binary or runs quiet MSI, then relaunches.
+pub fn try_run_update_helper(args: &[OsString]) -> Option<i32> {
+    if args.first().and_then(|s| s.to_str()) != Some(UPDATE_HELPER_FLAG) {
+        return None;
+    }
+
+    #[cfg(windows)]
+    {
+        if args.len() < 5 {
+            return Some(1);
+        }
+        let Ok(pid) = args[1].to_string_lossy().parse::<u32>() else {
+            return Some(1);
+        };
+        let target_exe = PathBuf::from(&args[2]);
+        let step_kind = args[3].to_string_lossy();
+        let payload = PathBuf::from(&args[4]);
+
+        let is_swap = step_kind == "portable-zip" || step_kind == "exe";
+        wait_for_process_exit_and_unlock(pid, &target_exe, is_swap);
+
+        let mut relaunch_exe = target_exe.clone();
+        if step_kind == "portable-zip" {
+            if apply_portable_zip_swap(&payload, &target_exe).is_ok() {
+                let _ = std::fs::remove_file(&payload);
+            }
+        } else if step_kind == "msi" {
+            let scope_args = detect_msi_scope_args(&target_exe);
+            let is_per_user = scope_args.contains(&"MSIINSTALLPERUSER=1");
+            let mut msi = Command::new("msiexec.exe");
+            msi.args(["/i"])
+                .arg(&payload)
+                .args([if is_per_user { "/qn" } else { "/passive" }, "/norestart"])
+                .args(&scope_args);
+            let _ = msi.status();
+            let _ = std::fs::remove_file(&payload);
+
+            if !relaunch_exe.exists() {
+                let mut candidates = Vec::new();
+                if let Some(pf) = std::env::var_os("ProgramFiles") {
+                    candidates.push(PathBuf::from(pf).join("RustPDF Studio\\rustpdf-studio.exe"));
+                }
+                if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+                    candidates.push(
+                        PathBuf::from(&la).join("Programs\\RustPDF Studio\\rustpdf-studio.exe"),
+                    );
+                    candidates.push(PathBuf::from(la).join("RustPDF Studio\\rustpdf-studio.exe"));
+                }
+                if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+                    relaunch_exe = found;
+                }
+            }
+        } else if step_kind == "exe" && payload.is_file() {
+            let _ = Command::new(&payload).args(["/S"]).status();
+            let _ = std::fs::remove_file(&payload);
+        }
+
+        if relaunch_exe.is_file() {
+            let _ = Command::new(&relaunch_exe).spawn();
+        }
+        Some(0)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        Some(0)
+    }
 }
 
 #[cfg(test)]
