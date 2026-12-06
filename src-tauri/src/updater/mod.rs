@@ -9,8 +9,12 @@ use tauri::AppHandle;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+pub const APP_DISPLAY_VERSION: &str = "0.8.1.1";
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x00000008;
 
 fn apply_no_window(cmd: &mut Command) {
     #[cfg(windows)]
@@ -100,7 +104,7 @@ pub fn validate_repo_slug(raw: &str) -> AppResult<String> {
     Ok(format!("{}/{}", parts[0], parts[1]))
 }
 
-fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
+fn parse_semver(tag: &str) -> Option<(u64, u64, u64, u64)> {
     let trimmed = tag.trim();
     if trimmed.to_ascii_lowercase().starts_with("nightly") {
         return None;
@@ -118,6 +122,7 @@ fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
         nums.first().copied().unwrap_or(0),
         nums.get(1).copied().unwrap_or(0),
         nums.get(2).copied().unwrap_or(0),
+        nums.get(3).copied().unwrap_or(0),
     ))
 }
 
@@ -126,7 +131,7 @@ fn is_newer_tag(current_ver: &str, candidate_tag: &str, channel: &str) -> bool {
     if channel != "nightly" && lower_tag.contains("nightly") {
         return false;
     }
-    let cur = parse_semver(current_ver).unwrap_or((0, 7, 2));
+    let cur = parse_semver(current_ver).unwrap_or((0, 8, 1, 0));
     if let Some(cand) = parse_semver(candidate_tag) {
         if cand > cur {
             return true;
@@ -629,14 +634,69 @@ pub async fn download_and_launch_installer(
 
     let clean_dest = clean_display_path(&dest);
 
+    jobs.update_progress(
+        Some(&app),
+        &job.id,
+        JobUpdate {
+            status: JobStatus::Completed,
+            progress: 96,
+            message: format!("Installation et redémarrage automatique : {clean_name}"),
+            output_path: Some(clean_dest.clone()),
+            error_message: None,
+        },
+    );
+
     #[cfg(target_os = "windows")]
     {
-        if clean_name.to_ascii_lowercase().ends_with(".msi") {
-            let _ = Command::new("msiexec.exe").arg("/i").arg(&dest).spawn();
+        let current_pid = std::process::id();
+        let current_exe_str = std::env::current_exe()
+            .ok()
+            .map(|p| clean_display_path(&p))
+            .unwrap_or_default();
+        let escaped_installer = clean_dest.replace('\'', "''");
+        let escaped_exe = current_exe_str.replace('\'', "''");
+        let is_msi = clean_name.to_ascii_lowercase().ends_with(".msi");
+
+        let install_step = if is_msi {
+            format!(
+                "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '{escaped_installer}', '/passive', '/norestart') -Wait"
+            )
         } else {
-            let mut launch = Command::new(&dest);
-            let _ = launch.spawn();
-        }
+            format!("Start-Process -FilePath '{escaped_installer}' -ArgumentList '/S' -Wait")
+        };
+
+        let relaunch_script = format!(
+            "$pidToWait = {current_pid}; \
+             Wait-Process -Id $pidToWait -Timeout 20 -ErrorAction SilentlyContinue; \
+             Start-Sleep -Milliseconds 500; \
+             {install_step}; \
+             $candidates = @('{escaped_exe}', \
+               (Join-Path $env:ProgramFiles 'RustPDF Studio\\rustpdf-studio.exe'), \
+               (Join-Path $env:LOCALAPPDATA 'Programs\\RustPDF Studio\\rustpdf-studio.exe'), \
+               (Join-Path $env:LOCALAPPDATA 'RustPDF Studio\\rustpdf-studio.exe')); \
+             $target = $candidates | Where-Object {{ $_ -and (Test-Path $_) }} | Select-Object -First 1; \
+             if ($target) {{ Start-Process -FilePath $target }}"
+        );
+
+        let mut helper = Command::new("powershell.exe");
+        helper.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        helper.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &relaunch_script,
+        ]);
+        helper
+            .spawn()
+            .map_err(|e| AppError::Processing(format!("lancement mise à jour échoué : {e}")))?;
+
+        let app_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            app_exit.exit(0);
+        });
     }
     #[cfg(target_os = "macos")]
     {
@@ -646,18 +706,6 @@ pub async fn download_and_launch_installer(
     {
         let _ = Command::new("xdg-open").arg(&updates_dir).spawn();
     }
-
-    jobs.update_progress(
-        Some(&app),
-        &job.id,
-        JobUpdate {
-            status: JobStatus::Completed,
-            progress: 100,
-            message: format!("Installateur prêt : {clean_name}"),
-            output_path: Some(clean_dest.clone()),
-            error_message: None,
-        },
-    );
 
     Ok(clean_dest)
 }

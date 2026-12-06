@@ -349,6 +349,22 @@ mod tests {
         let rep = compress_pdf(&stamped, &compressed, |_, _| {}).unwrap();
         assert!(rep.compressed_bytes > 0);
 
+        // 4b. Image-heavy PDF compression significantly reduces embedded raw image streams
+        let heavy_img_path = ws.child("heavy.png");
+        let mut raw_img = image::RgbImage::new(640, 480);
+        for (x, y, px) in raw_img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8]);
+        }
+        raw_img.save(&heavy_img_path).unwrap();
+        let heavy_pdf = ws.child("heavy.pdf");
+        images_to_pdf(&[heavy_img_path], &heavy_pdf, "a4", 5.0, &cancel, |_, _| {}).unwrap();
+        let heavy_in_bytes = std::fs::metadata(&heavy_pdf).unwrap().len();
+        let heavy_comp_pdf = ws.child("heavy_comp.pdf");
+        let rep_heavy =
+            super::ops::compress_pdf_with_level(&heavy_pdf, &heavy_comp_pdf, "strong", |_, _| {})
+                .unwrap();
+        assert!(rep_heavy.compressed_bytes < heavy_in_bytes);
+
         // 5. Metadata & text export
         let meta_out = ws.child("meta.pdf");
         update_metadata(

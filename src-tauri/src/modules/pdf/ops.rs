@@ -4,13 +4,17 @@ use super::{
 };
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
+use flate2::read::ZlibDecoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, GrayImage, ImageFormat, RgbImage};
 use lopdf::content::Content;
 use lopdf::encryption::crypt_filters::Aes128CryptFilter;
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{dictionary, Document, Object, ObjectId, StringFormat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,6 +26,7 @@ pub struct CompressReport {
     pub compressed_bytes: u64,
     pub saved_percent: f64,
     pub pruned_objects: usize,
+    pub optimized_images: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,6 +323,323 @@ where
     save_pdf(&mut doc, output_path)
 }
 
+fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+    let a = a as i32;
+    let b = b as i32;
+    let c = c as i32;
+    let p = a + b - c;
+    let pa = (p - a).abs();
+    let pb = (p - b).abs();
+    let pc = (p - c).abs();
+    if pa <= pb && pa <= pc {
+        a as u8
+    } else if pb <= pc {
+        b as u8
+    } else {
+        c as u8
+    }
+}
+
+fn unfilter_png_predictor(
+    raw: &[u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+) -> Option<Vec<u8>> {
+    let stride = width.checked_mul(channels)?;
+    let row_len = stride.checked_add(1)?;
+    if raw.len() != height.checked_mul(row_len)? {
+        return None;
+    }
+    let mut out = vec![0u8; height * stride];
+    for y in 0..height {
+        let row = &raw[y * row_len..(y + 1) * row_len];
+        let f = row[0];
+        let src = &row[1..];
+        let dst_start = y * stride;
+        for x in 0..stride {
+            let left = if x >= channels {
+                out[dst_start + x - channels]
+            } else {
+                0
+            };
+            let up = if y > 0 { out[(y - 1) * stride + x] } else { 0 };
+            let up_left = if y > 0 && x >= channels {
+                out[(y - 1) * stride + x - channels]
+            } else {
+                0
+            };
+            let val = match f {
+                0 => src[x],
+                1 => src[x].wrapping_add(left),
+                2 => src[x].wrapping_add(up),
+                3 => src[x].wrapping_add((((left as u16) + (up as u16)) / 2) as u8),
+                4 => src[x].wrapping_add(paeth_predictor(left, up, up_left)),
+                _ => return None,
+            };
+            out[dst_start + x] = val;
+        }
+    }
+    Some(out)
+}
+
+fn resolve_single_filter(dict: &lopdf::Dictionary) -> Option<&'static str> {
+    match dict.get(b"Filter") {
+        Err(_) => Some("none"),
+        Ok(Object::Name(n)) => match n.as_slice() {
+            b"DCTDecode" => Some("dct"),
+            b"FlateDecode" => Some("flate"),
+            _ => None,
+        },
+        Ok(Object::Array(arr)) if arr.len() == 1 => match &arr[0] {
+            Object::Name(n) => match n.as_slice() {
+                b"DCTDecode" => Some("dct"),
+                b"FlateDecode" => Some("flate"),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn resolve_predictor(doc: &Document, dict: &lopdf::Dictionary) -> Option<i64> {
+    let dp_obj = match dict.get(b"DecodeParms") {
+        Ok(o) => o,
+        Err(_) => return Some(1),
+    };
+    let resolved = match dp_obj {
+        Object::Reference(id) => doc.get_object(*id).ok()?,
+        Object::Array(arr) => {
+            if let Some(first) = arr.first() {
+                match first {
+                    Object::Reference(id) => doc.get_object(*id).ok()?,
+                    other => other,
+                }
+            } else {
+                return Some(1);
+            }
+        }
+        other => other,
+    };
+    let dp = resolved.as_dict().ok()?;
+    Some(dp.get(b"Predictor").and_then(|o| o.as_i64()).unwrap_or(1))
+}
+
+fn resolve_image_channels(
+    dict: &lopdf::Dictionary,
+    icc_channels: &HashMap<ObjectId, i64>,
+) -> Option<u32> {
+    match dict.get(b"ColorSpace").ok()? {
+        Object::Name(n) if n.as_slice() == b"DeviceRGB" => Some(3),
+        Object::Name(n) if n.as_slice() == b"DeviceGray" => Some(1),
+        Object::Array(arr) if !arr.is_empty() => {
+            if let Ok(kind) = arr[0].as_name() {
+                if kind == b"ICCBased" {
+                    if let Some(Object::Reference(icc_id)) = arr.get(1) {
+                        return match icc_channels.get(icc_id).copied() {
+                            Some(3) => Some(3),
+                            Some(1) => Some(1),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
+    let (max_dim, jpeg_quality): (u32, u8) = match level.to_ascii_lowercase().as_str() {
+        "light" => (2200, 82),
+        "strong" => (1050, 45),
+        _ => (1500, 64),
+    };
+
+    let mut icc_channels: HashMap<ObjectId, i64> = HashMap::new();
+    for (&id, obj) in &doc.objects {
+        if let Object::Stream(ref st) = obj {
+            if let Ok(n) = st.dict.get(b"N").and_then(|o| o.as_i64()) {
+                icc_channels.insert(id, n);
+            }
+        }
+    }
+
+    let candidate_ids: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter_map(|(&id, obj)| match obj {
+            Object::Stream(st)
+                if st
+                    .dict
+                    .get(b"Subtype")
+                    .and_then(|o| o.as_name())
+                    .map(|n| n == b"Image")
+                    .unwrap_or(false) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        })
+        .collect();
+
+    let mut optimized_count = 0usize;
+    for id in candidate_ids {
+        let Some(Object::Stream(st)) = doc.objects.get(&id) else {
+            continue;
+        };
+        if st
+            .dict
+            .get(b"ImageMask")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        // Color-key masking depends on exact pixel values; preserve verbatim.
+        if st.dict.has(b"Mask") {
+            continue;
+        }
+        let Some(filter) = resolve_single_filter(&st.dict) else {
+            continue;
+        };
+        let bpc = st
+            .dict
+            .get(b"BitsPerComponent")
+            .and_then(|o| o.as_i64())
+            .unwrap_or(8);
+        if bpc != 8 {
+            continue;
+        }
+        let Ok(w) = st.dict.get(b"Width").and_then(|o| o.as_i64()) else {
+            continue;
+        };
+        let Ok(h) = st.dict.get(b"Height").and_then(|o| o.as_i64()) else {
+            continue;
+        };
+        if w <= 0 || h <= 0 || (w < 96 && h < 96) {
+            continue;
+        }
+        let w = w as u32;
+        let h = h as u32;
+        let Some(channels) = resolve_image_channels(&st.dict, &icc_channels) else {
+            continue;
+        };
+        let has_smask = st.dict.has(b"SMask");
+        let predictor = if filter == "flate" {
+            match resolve_predictor(doc, &st.dict) {
+                Some(p) if p == 1 || (10..=15).contains(&p) => p,
+                _ => continue,
+            }
+        } else {
+            1
+        };
+
+        let dyn_img: Option<DynamicImage> = match filter {
+            "dct" => image::load_from_memory_with_format(&st.content, ImageFormat::Jpeg).ok(),
+            "flate" => {
+                let mut dec = ZlibDecoder::new(&st.content[..]);
+                let expected = (w as usize)
+                    .saturating_mul(h as usize)
+                    .saturating_mul(channels as usize);
+                if expected > 128 * 1024 * 1024 {
+                    continue;
+                }
+                let mut inflated = Vec::with_capacity(expected.min(16 * 1024 * 1024));
+                if dec.read_to_end(&mut inflated).is_err() {
+                    continue;
+                }
+                let pixels = if (10..=15).contains(&predictor) {
+                    match unfilter_png_predictor(
+                        &inflated,
+                        w as usize,
+                        h as usize,
+                        channels as usize,
+                    ) {
+                        Some(p) => p,
+                        None => continue,
+                    }
+                } else if inflated.len() == expected {
+                    inflated
+                } else {
+                    continue;
+                };
+                if channels == 3 {
+                    RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
+                } else {
+                    GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8)
+                }
+            }
+            "none" => {
+                let expected = (w as usize) * (h as usize) * (channels as usize);
+                if st.content.len() != expected {
+                    continue;
+                }
+                let pixels = st.content.clone();
+                if channels == 3 {
+                    RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
+                } else {
+                    GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8)
+                }
+            }
+            _ => None,
+        };
+
+        let Some(img) = dyn_img else {
+            continue;
+        };
+
+        let orig_len = st.content.len();
+        let target_img = if !has_smask && (img.width() > max_dim || img.height() > max_dim) {
+            img.resize(max_dim, max_dim, FilterType::Triangle)
+        } else {
+            img
+        };
+        let new_w = target_img.width();
+        let new_h = target_img.height();
+
+        let mut jpeg_buf = Vec::new();
+        let encoded_ok = {
+            let mut enc =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
+            if channels == 1 {
+                let gray = target_img.to_luma8();
+                enc.encode_image(&DynamicImage::ImageLuma8(gray)).is_ok()
+            } else {
+                let rgb = target_img.to_rgb8();
+                enc.encode_image(&DynamicImage::ImageRgb8(rgb)).is_ok()
+            }
+        };
+        if !encoded_ok || jpeg_buf.len() + 64 >= orig_len {
+            continue;
+        }
+
+        if let Some(Object::Stream(mut_st)) = doc.objects.get_mut(&id) {
+            mut_st
+                .dict
+                .set("Filter", Object::Name(b"DCTDecode".to_vec()));
+            mut_st.dict.set("Width", new_w as i64);
+            mut_st.dict.set("Height", new_h as i64);
+            mut_st.dict.set("BitsPerComponent", 8_i64);
+            mut_st.dict.set(
+                "ColorSpace",
+                Object::Name(if channels == 1 {
+                    b"DeviceGray".to_vec()
+                } else {
+                    b"DeviceRGB".to_vec()
+                }),
+            );
+            mut_st.dict.remove(b"DecodeParms");
+            mut_st.dict.set("Length", jpeg_buf.len() as i64);
+            mut_st.set_content(jpeg_buf);
+            optimized_count += 1;
+        }
+    }
+    optimized_count
+}
+
 /// Compresses PDF streams and prunes unreferenced objects (balanced preset).
 pub fn compress_pdf<F>(
     input: &Path,
@@ -330,7 +652,8 @@ where
     compress_pdf_with_level(input, output_path, "balanced", on_progress)
 }
 
-/// Compresses PDF with configurable preset: `"light"`, `"balanced"`, or `"strong"`.
+/// Compresses PDF with configurable preset (`"light"`, `"balanced"`, `"strong"`),
+/// performing both stream/object pruning AND safe native JPEG recompression/downsampling of embedded images.
 pub fn compress_pdf_with_level<F>(
     input: &Path,
     output_path: &Path,
@@ -341,42 +664,54 @@ where
     F: FnMut(u8, String),
 {
     let original_bytes = std::fs::metadata(input)?.len();
-    on_progress(15, "Chargement et analyse de la structure PDF...".into());
+    on_progress(10, "Chargement et analyse de la structure PDF...".into());
     let mut doc = load_pdf(input)?;
 
-    if level.eq_ignore_ascii_case("strong") {
+    let strip_meta = level.eq_ignore_ascii_case("strong");
+    if strip_meta || level.eq_ignore_ascii_case("balanced") {
         on_progress(
-            32,
-            "Nettoyage des métadonnées et vignettes intégrées...".into(),
+            22,
+            "Nettoyage des vignettes et données auxiliaires...".into(),
         );
-        if let Ok(cat_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference()) {
-            if let Ok(cat) = doc.get_dictionary_mut(cat_id) {
-                cat.remove(b"Metadata");
-                cat.remove(b"PieceInfo");
-                cat.remove(b"StructTreeRoot");
+        if strip_meta {
+            if let Ok(cat_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference()) {
+                if let Ok(cat) = doc.get_dictionary_mut(cat_id) {
+                    cat.remove(b"Metadata");
+                    cat.remove(b"PieceInfo");
+                    cat.remove(b"StructTreeRoot");
+                }
             }
         }
         let page_ids: Vec<_> = doc.get_pages().values().copied().collect();
         for pid in page_ids {
             if let Ok(pd) = doc.get_dictionary_mut(pid) {
                 pd.remove(b"Thumb");
-                pd.remove(b"Metadata");
                 pd.remove(b"PieceInfo");
+                if strip_meta {
+                    pd.remove(b"Metadata");
+                }
             }
         }
     }
 
-    on_progress(50, "Suppression des objets orphelins...".into());
+    on_progress(
+        42,
+        "Optimisation et réencodage des images embarquées...".into(),
+    );
+    let optimized_images = optimize_pdf_images(&mut doc, level);
+
+    on_progress(68, "Suppression des objets orphelins...".into());
     let pruned = doc.prune_objects().len();
     doc.delete_zero_length_streams();
 
-    if !level.eq_ignore_ascii_case("light") {
-        on_progress(75, "Compression FlateDecode des flux...".into());
-        doc.compress();
-    }
+    on_progress(
+        82,
+        "Compression FlateDecode des flux texte & vecteurs...".into(),
+    );
+    doc.compress();
     doc.renumber_objects();
 
-    on_progress(92, "Écriture du PDF optimisé...".into());
+    on_progress(94, "Écriture du PDF optimisé...".into());
     let compressed_bytes = save_pdf(&mut doc, output_path)?;
     let saved_percent = if original_bytes > 0 && compressed_bytes < original_bytes {
         ((original_bytes - compressed_bytes) as f64 / original_bytes as f64) * 100.0
@@ -390,6 +725,7 @@ where
         compressed_bytes,
         saved_percent: (saved_percent * 10.0).round() / 10.0,
         pruned_objects: pruned,
+        optimized_images,
     })
 }
 

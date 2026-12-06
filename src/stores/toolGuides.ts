@@ -349,13 +349,13 @@ export const toolGuides: Record<string, ToolGuide> = {
     tips: ['Sauvegardez avec historique des versions dans Mes Projets.'],
   },
   'storage.zip_extract': {
-    what: 'Décompresse une archive .zip de grande taille en tronquant progressivement le .zip pendant l’extraction puis en le supprimant (zéro double espace sur SSD).',
+    what: 'Extrait des archives .zip volumineuses en tronquant progressivement le fichier source sur disque au fil du décompactage avant suppression finale, limitant l’occupation maximale à la taille extraite.',
     steps: [
-      'Sélectionnez votre archive .zip (ex: projet de 1 Go → 1.5 Go extraits).',
-      'Vérifiez le comparatif SSD (Pic classique vs Mode Économie SSD) et cliquez sur Décompresser.',
+      'Sélectionnez votre archive .zip pour analyser son volume compressé, son volume décompressé et la capacité disque disponible.',
+      'Comparez l’empreinte disque requise (extraction standard vs extraction progressive économe en stockage), puis lancez la décompression.',
     ],
     tips: [
-      'Sur un SSD presque plein, ce mode évite d’avoir besoin de 2.5 Go libres pour un ZIP de 1 Go.',
+      'Conçu pour les volumes SSD à faible marge libre : l’archive source étant consommée et tronquée à mesure que les fichiers sont écrits, l’espace libre requis correspond uniquement aux données extraites.',
     ],
   },
   'projects.workspace': {

@@ -305,6 +305,7 @@ export interface CompressReport {
   compressedBytes: number;
   savedPercent: number;
   prunedObjects: number;
+  optimizedImages?: number;
 }
 
 export interface PdfMetadata {
@@ -694,6 +695,11 @@ export const api = {
   uninstallApp: () => invoke<string>('uninstall_app'),
   getHardwareInfo: () => invoke<SystemHardwareInfo>('get_hardware_info'),
   listJobs: (limit?: number) => invoke<JobRecord[]>('list_jobs', { limit }),
+  deleteHistoryJobs: (ids: string[]) => invoke<number>('delete_history_jobs', { ids }),
+  clearHistoryJobs: (scope: 'all' | 'finished' | 'failed') =>
+    invoke<number>('clear_history_jobs', { scope }),
+  deleteRecentFile: (id: number) => invoke<boolean>('delete_recent_file', { id }),
+  clearRecentFiles: () => invoke<number>('clear_recent_files'),
   cancelJob: (jobId: string) => invoke<boolean>('cancel_job', { jobId }),
   cleanTempDir: () => invoke<number>('clean_temp_dir'),
   revealInExplorer: (path: string) => invoke<void>('reveal_in_explorer', { path }),

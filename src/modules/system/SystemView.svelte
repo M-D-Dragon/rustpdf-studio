@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { appStore } from '$lib/stores/app.svelte';
   import { api, formatBackendError, type SystemHardwareInfo } from '$lib/services/tauri';
   import {
@@ -22,25 +22,42 @@
 
   let hw = $state<SystemHardwareInfo | null>(null);
   let loading = $state(false);
+  let liveActive = $state(true);
   let copied = $state(false);
   let confirmUninstall = $state(false);
   let uninstalling = $state(false);
   let updatingApp = $state(false);
   let checkingAppUpdate = $state(false);
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  async function refresh() {
-    loading = true;
+  async function refresh(silent = false) {
+    if (loading) return;
+    if (!silent) loading = true;
     try {
       hw = await api.getHardwareInfo();
     } catch (e) {
-      appStore.notify('error', 'Analyse matérielle impossible', formatBackendError(e));
+      if (!silent) {
+        appStore.notify('error', 'Analyse matérielle impossible', formatBackendError(e));
+      }
     } finally {
       loading = false;
     }
   }
 
   onMount(() => {
-    void refresh();
+    void refresh(false);
+    pollTimer = setInterval(() => {
+      if (liveActive) {
+        void refresh(true);
+      }
+    }, 1500);
+  });
+
+  onDestroy(() => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
   });
 
   function formatUptime(sec: number): string {
@@ -134,6 +151,15 @@
       </p>
     </div>
     <div class="head-actions">
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={() => (liveActive = !liveActive)}
+        title="Activer ou suspendre la télémétrie matérielle en direct"
+      >
+        <span class="live-dot" class:paused={!liveActive}></span>
+        {liveActive ? 'Temps réel actif (1,5s)' : 'Temps réel en pause'}
+      </button>
       <button type="button" class="btn btn-secondary" disabled={!hw} onclick={copyReport}>
         {#if copied}
           <Check size={14} /> Copié !
@@ -141,8 +167,8 @@
           <Copy size={14} /> Copier la configuration
         {/if}
       </button>
-      <button type="button" class="btn btn-primary" disabled={loading} onclick={refresh}>
-        <RefreshCw size={14} /> {loading ? 'Analyse en cours...' : 'Actualiser en direct'}
+      <button type="button" class="btn btn-primary" disabled={loading} onclick={() => refresh(false)}>
+        <RefreshCw size={14} /> {loading ? 'Actualisation...' : 'Actualiser'}
       </button>
     </div>
   </header>
@@ -459,7 +485,9 @@
                   onclick={() => installUpdate(upd.assetUrl!, upd.assetName!)}
                 >
                   <Download size={13} />
-                  {updatingApp ? 'Téléchargement...' : `Mettre à jour (${upd.assetName})`}
+                  {updatingApp
+                    ? 'Téléchargement & installation...'
+                    : `Mettre à jour & relancer (${upd.assetName})`}
                 </button>
               {/if}
               {#if upd.updateAvailable && upd.altAssetUrl && upd.altAssetName}
@@ -771,6 +799,20 @@
   .danger-solid {
     background: #dc2626;
     border-color: #dc2626;
+  }
+
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--success);
+    box-shadow: 0 0 0 3px var(--success-soft);
+    display: inline-block;
+  }
+
+  .live-dot.paused {
+    background: var(--text-muted);
+    box-shadow: none;
   }
 
   @media (max-width: 860px) {

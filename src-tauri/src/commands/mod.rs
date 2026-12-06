@@ -130,6 +130,26 @@ pub fn list_jobs(limit: Option<usize>, state: State<'_, AppState>) -> AppResult<
 }
 
 #[tauri::command]
+pub fn delete_history_jobs(ids: Vec<String>, state: State<'_, AppState>) -> AppResult<usize> {
+    state.jobs.remove_jobs(&ids)
+}
+
+#[tauri::command]
+pub fn clear_history_jobs(scope: String, state: State<'_, AppState>) -> AppResult<usize> {
+    state.jobs.clear_jobs(&scope)
+}
+
+#[tauri::command]
+pub fn delete_recent_file(id: i64, state: State<'_, AppState>) -> AppResult<bool> {
+    state.db.delete_recent_file(id)
+}
+
+#[tauri::command]
+pub fn clear_recent_files(state: State<'_, AppState>) -> AppResult<usize> {
+    state.db.clear_recent_files()
+}
+
+#[tauri::command]
 pub fn cancel_job(job_id: String, app: AppHandle, state: State<'_, AppState>) -> AppResult<bool> {
     if job_id.trim().is_empty() {
         return Err(AppError::Validation("Identifiant de tâche vide".into()));
@@ -273,7 +293,7 @@ pub async fn check_app_update(
     let repo = repo_override
         .filter(|r| !r.trim().is_empty())
         .unwrap_or(settings.update_repo);
-    Ok(check_github_update(env!("CARGO_PKG_VERSION"), &ch, &repo).await)
+    Ok(check_github_update(crate::updater::APP_DISPLAY_VERSION, &ch, &repo).await)
 }
 
 #[tauri::command]

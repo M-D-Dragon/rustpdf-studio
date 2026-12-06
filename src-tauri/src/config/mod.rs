@@ -849,7 +849,7 @@ pub fn collect_diagnostics(
         .collect();
 
     SystemDiagnostics {
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: crate::updater::APP_DISPLAY_VERSION.to_string(),
         os_name: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         rust_edition: "2021 (Tauri 2 + Tokio)".to_string(),

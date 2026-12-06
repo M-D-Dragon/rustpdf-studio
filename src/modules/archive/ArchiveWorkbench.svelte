@@ -142,7 +142,7 @@
 
           {#if !summary.fitsStandard && summary.fitsLowSsd}
             <div class="ssd-tip ok">
-              Votre SSD n’a pas assez de place pour l’extraction classique, mais le <strong>Mode Économie SSD</strong> passe sans problème !
+              L’espace disque disponible est insuffisant pour une extraction standard avec conservation temporaire de l’archive. Le <strong>mode d’extraction progressive économe en stockage SSD</strong> permet d’exécuter l’opération dans la capacité restante.
             </div>
           {:else if !summary.fitsLowSsd}
             <div class="ssd-tip warn">
@@ -156,7 +156,7 @@
         <label class="replace-toggle" class:active={lowSsdMode}>
           <input type="checkbox" bind:checked={lowSsdMode} />
           <span>
-            <strong>Mode Économie SSD maximale (recommandé sur disque plein)</strong> — extrait de la fin vers le début en vidant progressivement le `.zip` puis le supprime à la fin (évite les 2,5 Go pour un projet de 1 Go → 1,5 Go).
+            <strong>Mode d’extraction progressive économe en stockage SSD (recommandé sur volume restreint)</strong> — extrait séquentiellement les entrées depuis la fin de l’archive vers le début, libère l’espace disque du fichier `.zip` au fil de l’opération par troncature progressive, puis supprime l’archive source à l’issue de la décompression afin de limiter l’empreinte disque maximale aux fichiers extraits.
           </span>
         </label>
 

@@ -727,7 +727,7 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
             id: "storage.zip_extract",
             name: "Décompresser ZIP (Économie SSD)",
             description:
-                "Extrayez de gros ZIP en réduisant l'archive au fur et à mesure puis en la supprimant (zéro double occupation SSD).",
+                "Extraction progressive d’archives ZIP volumineuses avec troncature disque continue et suppression automatique finale afin de réduire l’empreinte SSD.",
             category: Archive,
             icon: "FolderArchive",
             dependencies: &["zip natif Rust (0 moteur externe)"],

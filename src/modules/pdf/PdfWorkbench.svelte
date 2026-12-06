@@ -30,6 +30,7 @@
     originalBytes: number;
     compressedBytes: number;
     prunedObjects: number;
+    optimizedImages: number;
   } | null>(null);
   let pdfCompressLevel = $state<'light' | 'balanced' | 'strong'>('balanced');
 
@@ -347,8 +348,9 @@
             originalBytes: r.originalBytes,
             compressedBytes: r.compressedBytes,
             prunedObjects: r.prunedObjects,
+            optimizedImages: r.optimizedImages ?? 0,
           };
-          resultText = `Gain ${r.savedPercent}% (${r.originalBytes} → ${r.compressedBytes} octets, ${r.prunedObjects} objets purgés) → ${r.outputPath}`;
+          resultText = `Gain ${r.savedPercent}% (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)} · ${r.optimizedImages ?? 0} image(s) réencodée(s), ${r.prunedObjects} objets purgés) → ${r.outputPath}`;
           break;
         }
         case 'pdf.watermark': {
@@ -886,7 +888,7 @@
             beforeBytes={lastCompressReport.originalBytes}
             afterBytes={lastCompressReport.compressedBytes}
             label="Compression PDF terminée"
-            subtitle="{lastCompressReport.prunedObjects} objets orphelins purgés"
+            subtitle="{lastCompressReport.optimizedImages} image(s) optimisée(s) · {lastCompressReport.prunedObjects} objets orphelins purgés"
           />
         {/if}
         <div class="result-banner">

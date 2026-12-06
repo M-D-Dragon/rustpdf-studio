@@ -443,7 +443,9 @@
                     onclick={() => launchAppUpdate()}
                   >
                     <Download size={13} />
-                    {installingAppUpdate ? 'Téléchargement...' : `Mettre à jour (${upd.assetName})`}
+                    {installingAppUpdate
+                      ? 'Téléchargement & redémarrage...'
+                      : `Installer & relancer (${upd.assetName})`}
                   </button>
                 {/if}
                 {#if upd.updateAvailable && upd.altAssetUrl && upd.altAssetName}

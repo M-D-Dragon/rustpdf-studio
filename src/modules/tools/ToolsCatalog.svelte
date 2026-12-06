@@ -29,8 +29,8 @@
       guide: 'Compressez ou convertissez toute une file de vidéos (720p/GPU), PDF, images ou pistes audio en un clic.',
     },
     archive: {
-      title: 'Archives & ZIP (Économie SSD)',
-      guide: 'Décompressez de gros projets ZIP tout en libérant l’espace disque du ZIP au fur et à mesure, sans doubler la taille sur votre SSD.',
+      title: 'Archives & ZIP (Extraction progressive SSD)',
+      guide: 'Décompressez des archives ZIP volumineuses avec libération progressive de l’espace disque par troncature du fichier source et suppression finale automatique.',
     },
     office: {
       title: 'Office',

@@ -337,6 +337,49 @@ impl Database {
         }
         Ok(out)
     }
+
+    pub fn delete_jobs(&self, ids: &[String]) -> AppResult<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut deleted = 0usize;
+        for id in ids {
+            deleted += conn.execute(
+                "DELETE FROM jobs WHERE id = ?1 AND status != 'running' AND status != 'pending'",
+                params![id],
+            )?;
+        }
+        Ok(deleted)
+    }
+
+    pub fn clear_jobs(&self, scope: &str) -> AppResult<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let deleted = match scope {
+            "failed" => conn.execute("DELETE FROM jobs WHERE status = 'failed'", [])?,
+            "finished" => conn.execute(
+                "DELETE FROM jobs WHERE status IN ('completed', 'failed', 'cancelled')",
+                [],
+            )?,
+            _ => conn.execute(
+                "DELETE FROM jobs WHERE status != 'running' AND status != 'pending'",
+                [],
+            )?,
+        };
+        Ok(deleted)
+    }
+
+    pub fn delete_recent_file(&self, id: i64) -> AppResult<bool> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let changed = conn.execute("DELETE FROM recent_files WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn clear_recent_files(&self) -> AppResult<usize> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let deleted = conn.execute("DELETE FROM recent_files", [])?;
+        Ok(deleted)
+    }
 }
 
 #[cfg(test)]

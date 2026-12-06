@@ -84,7 +84,7 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
   - Bannière directe de gain ou d'alerte (`50.0 Mo  ───►  20.0 Mo` · `-30.0 Mo (-60%)`) sur les ateliers Vidéo, Image, PDF Compress et Traitement par lots.
   - Curseur interactif glissant et vue côte à côte **Avant / Après** sur images réelles (via `image_preview_compare`) et sur extraits vidéo 3s (frames avant/après de `video_preview_compress`).
 - **Dézippeur Économe SSD + Suppression Auto (`storage.zip_extract` — 100 % Natif Rust)** :
-  - Pensé pour les disques SSD presque pleins (ex. un `.zip` de 1,0 Go décompressant 1,5 Go sans exiger 2,5 Go d'espace libre) : lecture du répertoire central, extraction en ordre décroissant de `header_start`, **troncature progressive du `.zip` sur disque (`File::set_len`)** au fil de l'extraction (tous les 2 Mo libérés) et suppression finale automatique de l'archive, avec protection anti ZIP-Slip et anti-liens symboliques.
+  - Conçu pour les volumes SSD à faible espace disponible : lecture du répertoire central, extraction en ordre décroissant de `header_start`, **troncature progressive du `.zip` sur disque (`File::set_len`)** au fil de la libération d'espace et suppression finale automatique de l'archive source, avec protection anti ZIP-Slip et anti-liens symboliques.
 
 ---
 
@@ -98,6 +98,15 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 - **Tous les encodeurs GPU & CPU vidéo** : NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`), AMD AMF (`h264_amf`, `hevc_amf`, `av1_amf`), Intel QSV (`h264_qsv`, `hevc_qsv`, `av1_qsv`), Apple VideoToolbox, CPU (`libx264`, `libx265`, `libsvtav1`, `libvpx-vp9`) + presets de vitesse complets (`ultrafast` → `slow`).
 - **Page dédiée « Système & Matériel PC » (`SystemView`)** : inventaire complet Processeur (cœurs/threads/fréquence/%), Carte(s) graphique(s) (VRAM, pilote, température, encodeurs actifs), Carte mère & BIOS, RAM & barrettes DIMM, Disques SSD/HDD avec alerte espace faible, et copie presse-papier.
 - **Installation/Mise à niveau système des moteurs + Gestion MSI/EXE complète** : mise à jour système complète (`--force` + rafraîchissement du `PATH` Registre Windows + invalidation cache GPU), support `msiexec /i` lors des mises à jour MSI in-place, sélection `.msi` / `.exe`, et **désinstallation intégrée** (`msiexec /x {ProductCode}` ou NSIS).
+
+---
+
+## v0.8.1.1 — Télémétrie PC Live, Mise à jour Auto-Relance, Compression PDF Images Avancée, Purge Historique & Finition Rédactionnelle *(Accompli)*
+- **Page « Système & Matériel PC » en temps réel (1,5s)** : actualisation automatique continue sans scintillement (télémétrie CPU %, RAM utilisée/libre, température GPU et disques via `System` persistant + cache CIM/WMI matériel statique) avec contrôle Marche/Pause en direct.
+- **Mise à jour fluide en 1 clic avec installation automatique & relance (`updater`)** : détection 4 segments (`0.8.1.1`), téléchargement puis exécution automatique en mode passif (`msiexec /i ... /passive /norestart` sur MSI, `/S` sur NSIS) après fermeture propre de l’instance et redémarrage automatique de l’application mise à jour sans désinstallation manuelle préalable.
+- **Compression PDF haute efficacité sur images embarquées (`compress_pdf_with_level`)** : décodage natif Rust des flux `/DCTDecode` et `/FlateDecode` (incluant prédicteurs PNG `10..=15` et préservation d'alignement `/SMask`), rééchantillonnage adaptatif et réencodage JPEG calibré par profil (`light`, `balanced`, `strong`) pour réduire massivement le poids des PDF riches en images (gains typiques de 50 % à 80 % sur documents scannés/illustrés).
+- **Historique & Tâches modulaires (`HistoryView`)** : suppression unitaire, sélection multiple par cases à cocher, purge des tâches terminées/échouées, vidage complet de l’historique et gestion des fichiers récents SQLite.
+- **Rédaction technique normalisée** : harmonisation professionnelle des descriptions et guides dans l’ensemble de l’application.
 
 ---
 

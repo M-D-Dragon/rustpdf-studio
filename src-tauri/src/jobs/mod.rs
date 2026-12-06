@@ -209,4 +209,29 @@ impl JobManager {
             .cloned()
             .collect()
     }
+
+    pub fn remove_jobs(&self, ids: &[String]) -> crate::errors::AppResult<usize> {
+        {
+            let mut map = self.active_jobs.lock().expect("jobs mutex poisoned");
+            for id in ids {
+                if let Some(j) = map.get(id) {
+                    if !matches!(j.status, JobStatus::Running | JobStatus::Pending) {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+        self.db.delete_jobs(ids)
+    }
+
+    pub fn clear_jobs(&self, scope: &str) -> crate::errors::AppResult<usize> {
+        {
+            let mut map = self.active_jobs.lock().expect("jobs mutex poisoned");
+            match scope {
+                "failed" => map.retain(|_, j| j.status != JobStatus::Failed),
+                _ => map.retain(|_, j| matches!(j.status, JobStatus::Running | JobStatus::Pending)),
+            }
+        }
+        self.db.clear_jobs(scope)
+    }
 }

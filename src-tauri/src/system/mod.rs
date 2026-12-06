@@ -3,7 +3,11 @@ use crate::modules::media::{probe_gpu_capabilities, GpuMediaCapabilities};
 use crate::updater::{detect_app_installation, AppInstallInfo};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use sysinfo::{DiskKind, Disks, System};
+
+static STATIC_CIM: OnceLock<WinCimBundle> = OnceLock::new();
+static LIVE_SYS: Mutex<Option<System>> = Mutex::new(None);
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -104,7 +108,7 @@ pub struct SystemHardwareInfo {
     pub app_version: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WinBoardJson {
     manufacturer: Option<String>,
@@ -116,7 +120,7 @@ struct WinBoardJson {
     cpu_socket: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WinGpuJson {
     name: Option<String>,
@@ -127,7 +131,7 @@ struct WinGpuJson {
     resolution: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WinDimmJson {
     slot: Option<String>,
@@ -137,7 +141,7 @@ struct WinDimmJson {
     smbios_type: Option<u32>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WinCimBundle {
     board: Option<WinBoardJson>,
@@ -272,15 +276,21 @@ pub async fn collect_hardware_info(settings: &AppSettings) -> SystemHardwareInfo
     let media_encoders = probe_gpu_capabilities(settings).await;
 
     tokio::task::spawn_blocking(move || {
-        let mut sys_opt = System::new_all().or_else(|_| System::new()).ok();
-        if let Some(ref mut sys) = sys_opt {
-            sys.refresh_cpu_usage();
-            std::thread::sleep(std::time::Duration::from_millis(120));
+        let mut sys_guard = LIVE_SYS.lock().expect("live sys mutex poisoned");
+        if sys_guard.is_none() {
+            if let Ok(mut sys) = System::new_all().or_else(|_| System::new()) {
+                sys.refresh_cpu_usage();
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                sys.refresh_cpu_usage();
+                sys.refresh_memory();
+                *sys_guard = Some(sys);
+            }
+        } else if let Some(ref mut sys) = *sys_guard {
             sys.refresh_cpu_usage();
             sys.refresh_memory();
         }
 
-        let cpus = sys_opt.as_ref().map(|s| s.cpus()).unwrap_or(&[]);
+        let cpus = sys_guard.as_ref().map(|s| s.cpus()).unwrap_or(&[]);
         let cpu_brand = cpus
             .first()
             .map(|c| c.brand().trim().to_string())
@@ -291,21 +301,26 @@ pub async fn collect_hardware_info(settings: &AppSettings) -> SystemHardwareInfo
             .map(|c| c.vendor_id().trim().to_string())
             .unwrap_or_default();
         let freq = cpus.first().map(|c| c.frequency()).unwrap_or(0);
-        let usage = sys_opt
+        let usage = sys_guard
             .as_ref()
             .map(|s| s.global_cpu_usage())
             .unwrap_or(0.0);
 
-        let cim = query_windows_cim_bundle();
+        let cim = STATIC_CIM.get_or_init(query_windows_cim_bundle).clone();
         let nv_stats = query_nvidia_smi_stats();
 
         let gb = 1024.0 * 1024.0 * 1024.0;
         let total_ram_gb =
-            round2(sys_opt.as_ref().map(|s| s.total_memory()).unwrap_or(0) as f64 / gb);
+            round2(sys_guard.as_ref().map(|s| s.total_memory()).unwrap_or(0) as f64 / gb);
         let used_ram_gb =
-            round2(sys_opt.as_ref().map(|s| s.used_memory()).unwrap_or(0) as f64 / gb);
-        let avail_ram_gb =
-            round2(sys_opt.as_ref().map(|s| s.available_memory()).unwrap_or(0) as f64 / gb);
+            round2(sys_guard.as_ref().map(|s| s.used_memory()).unwrap_or(0) as f64 / gb);
+        let avail_ram_gb = round2(
+            sys_guard
+                .as_ref()
+                .map(|s| s.available_memory())
+                .unwrap_or(0) as f64
+                / gb,
+        );
         let ram_used_percent = if total_ram_gb > 0.0 {
             round1((used_ram_gb / total_ram_gb) * 100.0)
         } else {
@@ -469,7 +484,7 @@ pub async fn collect_hardware_info(settings: &AppSettings) -> SystemHardwareInfo
             media_encoders,
             storage,
             app_install: detect_app_installation(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::updater::APP_DISPLAY_VERSION.to_string(),
         }
     })
     .await
@@ -514,6 +529,6 @@ pub async fn collect_hardware_info(settings: &AppSettings) -> SystemHardwareInfo
         },
         storage: vec![],
         app_install: detect_app_installation(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: crate::updater::APP_DISPLAY_VERSION.to_string(),
     })
 }
