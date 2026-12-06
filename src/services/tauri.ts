@@ -16,8 +16,88 @@ export interface GpuMediaCapabilities {
   detectedGpus: string[];
   h264Encoder: string | null;
   hevcEncoder: string | null;
+  av1Encoder: string | null;
   availableEncoders: string[];
+  availableCpuEncoders: string[];
   hwaccelDecode: string | null;
+}
+
+export interface AppInstallInfo {
+  installKind: 'msi' | 'nsis' | 'portable' | string;
+  installedVersion: string | null;
+  productCode: string | null;
+  installLocation: string | null;
+  canUninstall: boolean;
+}
+
+export interface CpuDetails {
+  brand: string;
+  vendor: string;
+  physicalCores: number;
+  logicalThreads: number;
+  frequencyMhz: number;
+  usagePercent: number;
+  arch: string;
+  socketOrCaption: string | null;
+}
+
+export interface GpuDeviceInfo {
+  name: string;
+  vendor: string;
+  vramGb: number | null;
+  driverVersion: string | null;
+  processor: string | null;
+  resolution: string | null;
+  temperatureC: number | null;
+}
+
+export interface MotherboardInfo {
+  manufacturer: string;
+  product: string;
+  version: string;
+  systemModel: string;
+  biosVersion: string;
+  biosDate: string;
+}
+
+export interface MemoryModuleInfo {
+  slot: string;
+  manufacturer: string;
+  capacityGb: number;
+  speedMhz: number | null;
+  memoryType: string;
+}
+
+export interface StorageVolumeInfo {
+  name: string;
+  mountPoint: string;
+  fileSystem: string;
+  kind: string;
+  totalGb: number;
+  availableGb: number;
+  usedGb: number;
+  usedPercent: number;
+  lowSpaceWarning: boolean;
+}
+
+export interface SystemHardwareInfo {
+  osName: string;
+  osVersion: string;
+  kernelVersion: string;
+  hostname: string;
+  uptimeSec: number;
+  cpu: CpuDetails;
+  totalRamGb: number;
+  usedRamGb: number;
+  availableRamGb: number;
+  ramUsedPercent: number;
+  memoryModules: MemoryModuleInfo[];
+  motherboard: MotherboardInfo;
+  gpus: GpuDeviceInfo[];
+  mediaEncoders: GpuMediaCapabilities;
+  storage: StorageVolumeInfo[];
+  appInstall: AppInstallInfo;
+  appVersion: string;
 }
 export type AvailabilityState = 'ready' | 'missing_dependency' | 'planned';
 export type JobStatus = 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
@@ -154,6 +234,10 @@ export interface AppUpdateInfo {
   assetName: string | null;
   assetUrl: string | null;
   assetSizeBytes: number;
+  altAssetName: string | null;
+  altAssetUrl: string | null;
+  altAssetSizeBytes: number;
+  installInfo: AppInstallInfo;
   statusMessage: string;
 }
 
@@ -606,6 +690,9 @@ export const api = {
     invoke<AppUpdateInfo>('check_app_update', { channelOverride, repoOverride }),
   installAppUpdate: (assetUrl: string, assetName: string) =>
     invoke<string>('install_app_update', { assetUrl, assetName }),
+  getAppInstallInfo: () => invoke<AppInstallInfo>('get_app_install_info'),
+  uninstallApp: () => invoke<string>('uninstall_app'),
+  getHardwareInfo: () => invoke<SystemHardwareInfo>('get_hardware_info'),
   listJobs: (limit?: number) => invoke<JobRecord[]>('list_jobs', { limit }),
   cancelJob: (jobId: string) => invoke<boolean>('cancel_job', { jobId }),
   cleanTempDir: () => invoke<number>('clean_temp_dir'),
@@ -634,8 +721,12 @@ export const api = {
       rotations,
       cropMarginsPt,
     }),
-  pdfCompress: (input: string, outputPath: string | null, replaceOriginal = false) =>
-    invoke<CompressReport>('pdf_compress', { input, outputPath, replaceOriginal }),
+  pdfCompress: (
+    input: string,
+    outputPath: string | null,
+    replaceOriginal = false,
+    level: 'light' | 'balanced' | 'strong' = 'balanced'
+  ) => invoke<CompressReport>('pdf_compress', { input, outputPath, replaceOriginal, level }),
   pdfStamp: (
     input: string,
     outputPath: string | null,

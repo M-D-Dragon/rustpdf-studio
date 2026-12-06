@@ -318,10 +318,23 @@ where
     save_pdf(&mut doc, output_path)
 }
 
-/// Compresses PDF streams and prunes unreferenced objects.
+/// Compresses PDF streams and prunes unreferenced objects (balanced preset).
 pub fn compress_pdf<F>(
     input: &Path,
     output_path: &Path,
+    on_progress: F,
+) -> AppResult<CompressReport>
+where
+    F: FnMut(u8, String),
+{
+    compress_pdf_with_level(input, output_path, "balanced", on_progress)
+}
+
+/// Compresses PDF with configurable preset: `"light"`, `"balanced"`, or `"strong"`.
+pub fn compress_pdf_with_level<F>(
+    input: &Path,
+    output_path: &Path,
+    level: &str,
     mut on_progress: F,
 ) -> AppResult<CompressReport>
 where
@@ -331,12 +344,36 @@ where
     on_progress(15, "Chargement et analyse de la structure PDF...".into());
     let mut doc = load_pdf(input)?;
 
-    on_progress(45, "Suppression des objets orphelins...".into());
+    if level.eq_ignore_ascii_case("strong") {
+        on_progress(
+            32,
+            "Nettoyage des métadonnées et vignettes intégrées...".into(),
+        );
+        if let Ok(cat_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference()) {
+            if let Ok(cat) = doc.get_dictionary_mut(cat_id) {
+                cat.remove(b"Metadata");
+                cat.remove(b"PieceInfo");
+                cat.remove(b"StructTreeRoot");
+            }
+        }
+        let page_ids: Vec<_> = doc.get_pages().values().copied().collect();
+        for pid in page_ids {
+            if let Ok(pd) = doc.get_dictionary_mut(pid) {
+                pd.remove(b"Thumb");
+                pd.remove(b"Metadata");
+                pd.remove(b"PieceInfo");
+            }
+        }
+    }
+
+    on_progress(50, "Suppression des objets orphelins...".into());
     let pruned = doc.prune_objects().len();
     doc.delete_zero_length_streams();
 
-    on_progress(75, "Compression FlateDecode des flux...".into());
-    doc.compress();
+    if !level.eq_ignore_ascii_case("light") {
+        on_progress(75, "Compression FlateDecode des flux...".into());
+        doc.compress();
+    }
     doc.renumber_objects();
 
     on_progress(92, "Écriture du PDF optimisé...".into());

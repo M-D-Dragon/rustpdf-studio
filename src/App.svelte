@@ -6,6 +6,7 @@
   import Dashboard from '$lib/modules/home/Dashboard.svelte';
   import ToolsCatalog from '$lib/modules/tools/ToolsCatalog.svelte';
   import SettingsView from '$lib/modules/settings/SettingsView.svelte';
+  import SystemView from '$lib/modules/system/SystemView.svelte';
   import HistoryView from '$lib/modules/history/HistoryView.svelte';
   import ProjectsView from '$lib/modules/projects/ProjectsView.svelte';
 
@@ -50,6 +51,8 @@
     <ProjectsView />
   {:else if appStore.activeSection === 'history'}
     <HistoryView />
+  {:else if appStore.activeSection === 'system'}
+    <SystemView />
   {:else if appStore.activeSection === 'settings'}
     <SettingsView />
   {/if}

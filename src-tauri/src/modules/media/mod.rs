@@ -8,12 +8,16 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::OnceCell;
+use tokio::sync::RwLock;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-static GPU_CAPS_CACHE: OnceCell<GpuMediaCapabilities> = OnceCell::const_new();
+static GPU_CAPS_CACHE: RwLock<Option<GpuMediaCapabilities>> = RwLock::const_new(None);
+
+pub async fn invalidate_gpu_cache() {
+    *GPU_CAPS_CACHE.write().await = None;
+}
 
 fn apply_no_window(cmd: &mut Command) {
     #[cfg(windows)]
@@ -32,7 +36,9 @@ pub struct GpuMediaCapabilities {
     pub detected_gpus: Vec<String>,
     pub h264_encoder: Option<String>,
     pub hevc_encoder: Option<String>,
+    pub av1_encoder: Option<String>,
     pub available_encoders: Vec<String>,
+    pub available_cpu_encoders: Vec<String>,
     pub hwaccel_decode: Option<String>,
 }
 
@@ -208,85 +214,152 @@ async fn detect_gpu_names(has_nvenc: bool, has_amf: bool, has_qsv: bool) -> Vec<
     gpus
 }
 
-/// Lazily probes available GPU hardware encoders (NVENC, AMF, QSV for H.264 & HEVC) once per session.
+/// Lazily probes all available GPU (NVENC/AMF/QSV/VideoToolbox H.264/HEVC/AV1) & CPU encoders concurrently.
 pub async fn probe_gpu_capabilities(settings: &AppSettings) -> GpuMediaCapabilities {
+    if let Some(cached) = GPU_CAPS_CACHE.read().await.as_ref() {
+        return cached.clone();
+    }
+
     let Ok(ffmpeg) = resolve_ffmpeg(settings) else {
         return GpuMediaCapabilities {
             detected_gpus: vec![],
             h264_encoder: None,
             hevc_encoder: None,
+            av1_encoder: None,
             available_encoders: vec![],
+            available_cpu_encoders: vec![],
             hwaccel_decode: None,
         };
     };
 
-    GPU_CAPS_CACHE
-        .get_or_init(|| async move {
-            let candidates = [
-                "h264_nvenc",
-                "hevc_nvenc",
-                "h264_qsv",
-                "hevc_qsv",
-                "h264_amf",
-                "hevc_amf",
-            ];
-            let mut available = Vec::new();
-            for enc in candidates {
-                if probe_single_encoder(&ffmpeg, enc).await {
-                    available.push(enc.to_string());
-                }
-            }
+    let gpu_candidates = [
+        "h264_nvenc",
+        "hevc_nvenc",
+        "av1_nvenc",
+        "h264_qsv",
+        "hevc_qsv",
+        "av1_qsv",
+        "h264_amf",
+        "hevc_amf",
+        "av1_amf",
+        "h264_videotoolbox",
+        "hevc_videotoolbox",
+    ];
+    let cpu_candidates = [
+        "libx264",
+        "libx265",
+        "libsvtav1",
+        "libvpx-vp9",
+        "libaom-av1",
+    ];
 
-            let h264_encoder = ["h264_nvenc", "h264_qsv", "h264_amf"]
-                .iter()
-                .find(|c| available.iter().any(|a| a == *c))
-                .map(|s| (*s).to_string());
-            let hevc_encoder = ["hevc_nvenc", "hevc_qsv", "hevc_amf"]
-                .iter()
-                .find(|c| available.iter().any(|a| a == *c))
-                .map(|s| (*s).to_string());
+    let mut gpu_set = tokio::task::JoinSet::new();
+    for enc in gpu_candidates {
+        let ff = ffmpeg.clone();
+        gpu_set.spawn(async move { (enc, probe_single_encoder(&ff, enc).await) });
+    }
+    let mut cpu_set = tokio::task::JoinSet::new();
+    for enc in cpu_candidates {
+        let ff = ffmpeg.clone();
+        cpu_set.spawn(async move { (enc, probe_single_encoder(&ff, enc).await) });
+    }
 
-            let has_nvenc = available.iter().any(|e| e.ends_with("_nvenc"));
-            let has_amf = available.iter().any(|e| e.ends_with("_amf"));
-            let has_qsv = available.iter().any(|e| e.ends_with("_qsv"));
+    let mut available_set = std::collections::HashSet::new();
+    while let Some(Ok((enc, ok))) = gpu_set.join_next().await {
+        if ok {
+            available_set.insert(enc.to_string());
+        }
+    }
+    let mut cpu_set_res = std::collections::HashSet::new();
+    while let Some(Ok((enc, ok))) = cpu_set.join_next().await {
+        if ok {
+            cpu_set_res.insert(enc.to_string());
+        }
+    }
 
-            let detected_gpus = detect_gpu_names(has_nvenc, has_amf, has_qsv).await;
-            let hwaccel_decode = if has_nvenc {
-                Some("cuda / auto".to_string())
-            } else if has_qsv {
-                Some("qsv / auto".to_string())
-            } else if has_amf {
-                Some("AMF".to_string())
-            } else {
-                None
-            };
+    let available: Vec<String> = gpu_candidates
+        .iter()
+        .filter(|e| available_set.contains(**e))
+        .map(|s| (*s).to_string())
+        .collect();
+    let available_cpu_encoders: Vec<String> = cpu_candidates
+        .iter()
+        .filter(|e| cpu_set_res.contains(**e))
+        .map(|s| (*s).to_string())
+        .collect();
 
-            GpuMediaCapabilities {
-                detected_gpus,
-                h264_encoder,
-                hevc_encoder,
-                available_encoders: available,
-                hwaccel_decode,
-            }
-        })
-        .await
-        .clone()
+    let h264_encoder = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_videotoolbox"]
+        .iter()
+        .find(|c| available.iter().any(|a| a == *c))
+        .map(|s| (*s).to_string());
+    let hevc_encoder = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_videotoolbox"]
+        .iter()
+        .find(|c| available.iter().any(|a| a == *c))
+        .map(|s| (*s).to_string());
+    let av1_encoder = ["av1_nvenc", "av1_qsv", "av1_amf"]
+        .iter()
+        .find(|c| available.iter().any(|a| a == *c))
+        .map(|s| (*s).to_string());
+
+    let has_nvenc = available.iter().any(|e| e.ends_with("_nvenc"));
+    let has_amf = available.iter().any(|e| e.ends_with("_amf"));
+    let has_qsv = available.iter().any(|e| e.ends_with("_qsv"));
+
+    let detected_gpus = detect_gpu_names(has_nvenc, has_amf, has_qsv).await;
+    let hwaccel_decode = if has_nvenc {
+        Some("cuda / auto".to_string())
+    } else if has_qsv {
+        Some("qsv / auto".to_string())
+    } else if has_amf {
+        Some("AMF".to_string())
+    } else if available.iter().any(|e| e.ends_with("_videotoolbox")) {
+        Some("VideoToolbox".to_string())
+    } else {
+        None
+    };
+
+    let caps = GpuMediaCapabilities {
+        detected_gpus,
+        h264_encoder,
+        hevc_encoder,
+        av1_encoder,
+        available_encoders: available,
+        available_cpu_encoders,
+        hwaccel_decode,
+    };
+    *GPU_CAPS_CACHE.write().await = Some(caps.clone());
+    caps
 }
 
 pub fn pick_hw_encoder(caps: &GpuMediaCapabilities, codec: &str, hw_mode: &str) -> Option<String> {
     if hw_mode == "cpu" {
         return None;
     }
+    let want_av1 = codec.eq_ignore_ascii_case("av1");
     let want_hevc = codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265");
-    let order: &[&str] = match (hw_mode, want_hevc) {
-        ("nvenc", true) => &["hevc_nvenc"],
-        ("nvenc", false) => &["h264_nvenc"],
-        ("amf", true) => &["hevc_amf"],
-        ("amf", false) => &["h264_amf"],
-        ("qsv", true) => &["hevc_qsv"],
-        ("qsv", false) => &["h264_qsv"],
-        (_, true) => &["hevc_nvenc", "hevc_qsv", "hevc_amf"],
-        (_, false) => &["h264_nvenc", "h264_qsv", "h264_amf"],
+    if codec.eq_ignore_ascii_case("vp9") {
+        return None;
+    }
+    let order: &[&str] = if want_av1 {
+        match hw_mode {
+            "nvenc" => &["av1_nvenc"],
+            "amf" => &["av1_amf"],
+            "qsv" => &["av1_qsv"],
+            _ => &["av1_nvenc", "av1_qsv", "av1_amf"],
+        }
+    } else {
+        match (hw_mode, want_hevc) {
+            ("nvenc", true) => &["hevc_nvenc"],
+            ("nvenc", false) => &["h264_nvenc"],
+            ("amf", true) => &["hevc_amf"],
+            ("amf", false) => &["h264_amf"],
+            ("qsv", true) => &["hevc_qsv"],
+            ("qsv", false) => &["h264_qsv"],
+            ("videotoolbox", true) => &["hevc_videotoolbox"],
+            ("videotoolbox", false) => &["h264_videotoolbox"],
+            (_, true) => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_videotoolbox"],
+            (_, false) => &["h264_nvenc", "h264_qsv", "h264_amf", "h264_videotoolbox"],
+        }
     };
     order
         .iter()
@@ -855,13 +928,28 @@ pub fn build_compress_args_tuned_with_dur(
         .map(|k| format!("{k}k"))
         .unwrap_or_else(|| "0".into());
 
+    let nv_preset = match speed {
+        "ultrafast" => "p1",
+        "superfast" => "p2",
+        "faster" => "p4",
+        "fast" | "balanced" => "p5",
+        "medium" => "p5",
+        "slow" => "p6",
+        _ => "p3",
+    };
+    let amf_quality = match speed {
+        "slow" | "medium" => "quality",
+        "balanced" | "fast" => "balanced",
+        _ => "speed",
+    };
+
     match use_hw {
         Some("h264_nvenc") => {
             args.extend([
                 "-c:v".into(),
                 "h264_nvenc".into(),
                 "-preset".into(),
-                "p3".into(),
+                nv_preset.into(),
                 "-rc".into(),
                 "vbr".into(),
                 "-cq".into(),
@@ -875,7 +963,7 @@ pub fn build_compress_args_tuned_with_dur(
                 "-c:v".into(),
                 "hevc_nvenc".into(),
                 "-preset".into(),
-                "p3".into(),
+                nv_preset.into(),
                 "-rc".into(),
                 "vbr".into(),
                 "-cq".into(),
@@ -886,12 +974,27 @@ pub fn build_compress_args_tuned_with_dur(
                 "hvc1".into(),
             ]);
         }
-        Some("h264_amf") => {
+        Some("av1_nvenc") => {
             args.extend([
                 "-c:v".into(),
-                "h264_amf".into(),
+                "av1_nvenc".into(),
+                "-preset".into(),
+                nv_preset.into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-cq".into(),
+                gpu_cq.to_string(),
+                "-b:v".into(),
+                bv_str,
+            ]);
+        }
+        Some("h264_amf") | Some("hevc_amf") | Some("av1_amf") => {
+            let amf_enc = use_hw.unwrap_or("h264_amf");
+            args.extend([
+                "-c:v".into(),
+                amf_enc.into(),
                 "-quality".into(),
-                "speed".into(),
+                amf_quality.into(),
             ]);
             if let Some(k) = explicit_target_kbps {
                 args.extend([
@@ -910,80 +1013,121 @@ pub fn build_compress_args_tuned_with_dur(
                     gpu_cq.to_string(),
                 ]);
             }
-        }
-        Some("hevc_amf") => {
-            args.extend([
-                "-c:v".into(),
-                "hevc_amf".into(),
-                "-quality".into(),
-                "speed".into(),
-            ]);
-            if let Some(k) = explicit_target_kbps {
-                args.extend([
-                    "-rc".into(),
-                    "vbr_peak".into(),
-                    "-b:v".into(),
-                    format!("{k}k"),
-                ]);
-            } else {
-                args.extend([
-                    "-rc".into(),
-                    "cqp".into(),
-                    "-qp_i".into(),
-                    gpu_cq.to_string(),
-                    "-qp_p".into(),
-                    gpu_cq.to_string(),
-                ]);
-            }
-            args.extend(["-tag:v".into(), "hvc1".into()]);
-        }
-        Some("h264_qsv") => {
-            args.extend([
-                "-c:v".into(),
-                "h264_qsv".into(),
-                "-preset".into(),
-                "veryfast".into(),
-            ]);
-            if let Some(k) = explicit_target_kbps {
-                args.extend(["-b:v".into(), format!("{k}k")]);
-            } else {
-                args.extend(["-global_quality".into(), gpu_cq.to_string()]);
+            if amf_enc == "hevc_amf" {
+                args.extend(["-tag:v".into(), "hvc1".into()]);
             }
         }
-        Some("hevc_qsv") => {
-            args.extend([
-                "-c:v".into(),
-                "hevc_qsv".into(),
-                "-preset".into(),
-                "veryfast".into(),
-            ]);
-            if let Some(k) = explicit_target_kbps {
-                args.extend(["-b:v".into(), format!("{k}k")]);
-            } else {
-                args.extend(["-global_quality".into(), gpu_cq.to_string()]);
-            }
-        }
-        _ => {
-            let want_hevc = opts
-                .codec
-                .as_deref()
-                .map(|c| c.eq_ignore_ascii_case("hevc"))
-                .unwrap_or(false);
-            let preset = match speed {
-                "ultrafast" => "ultrafast",
-                "balanced" => "fast",
+        Some("h264_qsv") | Some("hevc_qsv") | Some("av1_qsv") => {
+            let qsv_enc = use_hw.unwrap_or("h264_qsv");
+            let qsv_preset = match speed {
+                "slow" => "slow",
+                "medium" => "medium",
+                "fast" | "balanced" => "faster",
                 _ => "veryfast",
             };
             args.extend([
                 "-c:v".into(),
-                if want_hevc { "libx265" } else { "libx264" }.into(),
+                qsv_enc.into(),
                 "-preset".into(),
-                preset.into(),
+                qsv_preset.into(),
             ]);
             if let Some(k) = explicit_target_kbps {
                 args.extend(["-b:v".into(), format!("{k}k")]);
             } else {
-                args.extend(["-crf".into(), crf.to_string()]);
+                args.extend(["-global_quality".into(), gpu_cq.to_string()]);
+            }
+        }
+        Some("h264_videotoolbox") | Some("hevc_videotoolbox") => {
+            let vt_enc = use_hw.unwrap_or("h264_videotoolbox");
+            args.extend(["-c:v".into(), vt_enc.into()]);
+            if let Some(k) = explicit_target_kbps {
+                args.extend(["-b:v".into(), format!("{k}k")]);
+            } else {
+                let q = (100_i32 - (crf as i32 * 2)).clamp(35, 85);
+                args.extend(["-q:v".into(), q.to_string()]);
+            }
+            if vt_enc == "hevc_videotoolbox" {
+                args.extend(["-tag:v".into(), "hvc1".into()]);
+            }
+        }
+        _ => {
+            let want_av1 = opts
+                .codec
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("av1"))
+                .unwrap_or(false);
+            let want_vp9 = opts
+                .codec
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("vp9"))
+                .unwrap_or(false);
+            let want_hevc = opts
+                .codec
+                .as_deref()
+                .map(|c| c.eq_ignore_ascii_case("hevc") || c.eq_ignore_ascii_case("h265"))
+                .unwrap_or(false);
+
+            if want_av1 {
+                let svt_preset = match speed {
+                    "ultrafast" => "12",
+                    "superfast" => "10",
+                    "veryfast" | "auto" => "8",
+                    "faster" => "7",
+                    "fast" | "balanced" => "6",
+                    "medium" => "5",
+                    "slow" => "4",
+                    _ => "8",
+                };
+                args.extend([
+                    "-c:v".into(),
+                    "libsvtav1".into(),
+                    "-preset".into(),
+                    svt_preset.into(),
+                ]);
+                if let Some(k) = explicit_target_kbps {
+                    args.extend(["-b:v".into(), format!("{k}k")]);
+                } else {
+                    args.extend(["-crf".into(), crf.to_string()]);
+                }
+            } else if want_vp9 {
+                args.extend([
+                    "-c:v".into(),
+                    "libvpx-vp9".into(),
+                    "-crf".into(),
+                    crf.to_string(),
+                    "-b:v".into(),
+                    explicit_target_kbps
+                        .map(|k| format!("{k}k"))
+                        .unwrap_or_else(|| "0".into()),
+                    "-deadline".into(),
+                    if speed == "slow" { "good" } else { "realtime" }.into(),
+                    "-cpu-used".into(),
+                    if speed == "slow" { "2" } else { "5" }.into(),
+                    "-row-mt".into(),
+                    "1".into(),
+                ]);
+            } else {
+                let preset = match speed {
+                    "ultrafast" => "ultrafast",
+                    "superfast" => "superfast",
+                    "veryfast" | "auto" => "veryfast",
+                    "faster" => "faster",
+                    "fast" | "balanced" => "fast",
+                    "medium" => "medium",
+                    "slow" => "slow",
+                    _ => "veryfast",
+                };
+                args.extend([
+                    "-c:v".into(),
+                    if want_hevc { "libx265" } else { "libx264" }.into(),
+                    "-preset".into(),
+                    preset.into(),
+                ]);
+                if let Some(k) = explicit_target_kbps {
+                    args.extend(["-b:v".into(), format!("{k}k")]);
+                } else {
+                    args.extend(["-crf".into(), crf.to_string()]);
+                }
             }
             args.extend(["-threads".into(), "0".into()]);
         }
@@ -1213,9 +1357,11 @@ pub async fn preview_video_compress(
     let estimated_final_bytes = ((info.file_size as f64) * ratio).round().max(1024.0) as u64;
     let estimated_saved_bytes = (info.file_size as i64) - (estimated_final_bytes as i64);
     let encoder_used = hw.unwrap_or_else(|| {
-        if out_ext.eq_ignore_ascii_case("webm") {
+        if out_ext.eq_ignore_ascii_case("webm") || codec.eq_ignore_ascii_case("vp9") {
             "libvpx-vp9 (CPU)".into()
-        } else if codec.eq_ignore_ascii_case("hevc") {
+        } else if codec.eq_ignore_ascii_case("av1") {
+            "libsvtav1 (CPU)".into()
+        } else if codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265") {
             "libx265 (CPU)".into()
         } else {
             "libx264 (CPU)".into()

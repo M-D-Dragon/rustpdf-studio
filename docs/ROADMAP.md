@@ -88,6 +88,19 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.8.1 — Modes Prédéfinis Globaux, Page Matériel PC, Tous Encodeurs GPU/CPU, Instance Unique & Gestion MSI *(Accompli)*
+- **Instance unique (`tauri-plugin-single-instance`)** : empêche le lancement en double de RustPDF Studio et focalise automatiquement la fenêtre existante.
+- **Modes de compression prédéfinis en 1 clic (`PresetChips`) sur toutes les fonctions** :
+  - **Vidéo (`video.compress`)** : *Équilibré*, *Discord/Web < 25 Mo*, *Ultra-Compact H.265*, *AV1 Nouvelle Génération*, *Mobile 480p*, *Archive HD*.
+  - **Audio (`audio.convert`)** : *Équilibré MP3 192k*, *Voix/Podcast 96k*, *Opus 112k*, *MP3 320k*, *FLAC Sans perte*.
+  - **Images (`image.*`)** : *WebP Ultra-Léger 72%*, *WebP Équilibré 85%*, *JPEG Universel 82%*, *Archive HD 94%*, *PNG Sans perte*.
+  - **PDF (`pdf.compress`)** : 3 niveaux backends (`light`, `balanced`, `strong` avec purge métadonnées/vignettes) + presets dans **Traitement par lots**.
+- **Tous les encodeurs GPU & CPU vidéo** : NVIDIA NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`), AMD AMF (`h264_amf`, `hevc_amf`, `av1_amf`), Intel QSV (`h264_qsv`, `hevc_qsv`, `av1_qsv`), Apple VideoToolbox, CPU (`libx264`, `libx265`, `libsvtav1`, `libvpx-vp9`) + presets de vitesse complets (`ultrafast` → `slow`).
+- **Page dédiée « Système & Matériel PC » (`SystemView`)** : inventaire complet Processeur (cœurs/threads/fréquence/%), Carte(s) graphique(s) (VRAM, pilote, température, encodeurs actifs), Carte mère & BIOS, RAM & barrettes DIMM, Disques SSD/HDD avec alerte espace faible, et copie presse-papier.
+- **Installation/Mise à niveau système des moteurs + Gestion MSI/EXE complète** : mise à jour système complète (`--force` + rafraîchissement du `PATH` Registre Windows + invalidation cache GPU), support `msiexec /i` lors des mises à jour MSI in-place, sélection `.msi` / `.exe`, et **désinstallation intégrée** (`msiexec /x {ProductCode}` ou NSIS).
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

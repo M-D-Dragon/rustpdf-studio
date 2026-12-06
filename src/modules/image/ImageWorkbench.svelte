@@ -8,6 +8,7 @@
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import BeforeAfterSlider from '$lib/components/BeforeAfterSlider.svelte';
   import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
+  import PresetChips, { type PresetOption } from '$lib/components/PresetChips.svelte';
   import { ArrowLeft, Play, CheckCircle2, FolderOpen, Eye } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -46,6 +47,35 @@
   // OCR & BG Removal
   let ocrLang = $state('fra+eng');
   let bgTolerance = $state(38);
+  let activeImagePreset = $state('webp_balanced');
+
+  const imageCompressPresets: PresetOption[] = [
+    { id: 'webp_fast', label: 'WebP Ultra-Léger (72%)', hint: 'Division du poids max · Web' },
+    { id: 'webp_balanced', label: 'WebP Équilibré (85%)', hint: 'Netteté/poids optimal' },
+    { id: 'jpg_web', label: 'JPEG Universel (82%)', hint: 'Compatible partout' },
+    { id: 'webp_hq', label: 'Archive HD (WebP 94%)', hint: 'Détails fins préservés' },
+    { id: 'png_lossless', label: 'PNG Sans perte', hint: 'Zéro dégradation · Transparence' },
+  ];
+
+  function applyImagePreset(id: string) {
+    activeImagePreset = id;
+    if (id === 'webp_fast') {
+      outputFormat = 'webp';
+      quality = 72;
+    } else if (id === 'webp_balanced') {
+      outputFormat = 'webp';
+      quality = 85;
+    } else if (id === 'jpg_web') {
+      outputFormat = 'jpg';
+      quality = 82;
+    } else if (id === 'webp_hq') {
+      outputFormat = 'webp';
+      quality = 94;
+    } else if (id === 'png_lossless') {
+      outputFormat = 'png';
+      quality = 100;
+    }
+  }
 
   let isTransformTool = $derived(
     tool
@@ -271,6 +301,12 @@
       />
 
       {#if tool.id === 'image.convert' || tool.id === 'image.transform'}
+        <PresetChips
+          title="Modes prédéfinis de compression Image"
+          items={imageCompressPresets}
+          activeId={activeImagePreset}
+          onselect={applyImagePreset}
+        />
         <div class="opt-grid">
           <label class="field">
             <span>Format de sortie</span>

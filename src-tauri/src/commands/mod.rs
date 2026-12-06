@@ -19,8 +19,10 @@ use crate::modules::ToolModuleDescriptor;
 use crate::security::PathValidator;
 use crate::services::AppState;
 use crate::storage::cleanup_orphan_temp_dirs;
+use crate::system::{collect_hardware_info, SystemHardwareInfo};
 use crate::updater::{
-    check_github_update, download_and_launch_installer, validate_repo_slug, AppUpdateInfo,
+    check_github_update, detect_app_installation, download_and_launch_installer,
+    launch_app_uninstall, validate_repo_slug, AppInstallInfo, AppUpdateInfo,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -71,10 +73,11 @@ pub fn get_settings(state: State<'_, AppState>) -> AppSettings {
 }
 
 #[tauri::command]
-pub fn save_settings(
+pub async fn save_settings(
     mut new_settings: AppSettings,
     state: State<'_, AppState>,
 ) -> AppResult<AppSettings> {
+    let prev_ffmpeg = state.current_settings().ffmpeg_path;
     if new_settings.max_file_size_mb > 0 {
         new_settings.max_file_size_mb = new_settings.max_file_size_mb.clamp(16, 16384);
     }
@@ -102,8 +105,12 @@ pub fn save_settings(
         let _ = PathValidator::validate_existing_dir(&tmp_path.to_string_lossy())?;
     }
 
+    let ffmpeg_changed = prev_ffmpeg != new_settings.ffmpeg_path;
     state.db.save_settings(&new_settings)?;
     *state.settings.write().expect("settings lock poisoned") = new_settings.clone();
+    if ffmpeg_changed {
+        crate::modules::media::invalidate_gpu_cache().await;
+    }
     Ok(new_settings)
 }
 
@@ -279,4 +286,24 @@ pub async fn install_app_update(
     let settings = state.current_settings();
     let tmp = PathBuf::from(&settings.temp_dir);
     download_and_launch_installer(asset_url, asset_name, &tmp, app, state.jobs.clone()).await
+}
+
+#[tauri::command]
+pub async fn get_app_install_info() -> AppInstallInfo {
+    tokio::task::spawn_blocking(detect_app_installation)
+        .await
+        .unwrap_or_else(|_| detect_app_installation())
+}
+
+#[tauri::command]
+pub async fn uninstall_app() -> AppResult<String> {
+    tokio::task::spawn_blocking(launch_app_uninstall)
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_hardware_info(state: State<'_, AppState>) -> AppResult<SystemHardwareInfo> {
+    let settings = state.current_settings();
+    Ok(collect_hardware_info(&settings).await)
 }

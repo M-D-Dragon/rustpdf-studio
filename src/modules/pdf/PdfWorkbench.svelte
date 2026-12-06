@@ -14,6 +14,7 @@
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
+  import PresetChips, { type PresetOption } from '$lib/components/PresetChips.svelte';
   import { ArrowLeft, Play, CheckCircle2, RotateCw, Trash2, FolderOpen } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
@@ -30,6 +31,13 @@
     compressedBytes: number;
     prunedObjects: number;
   } | null>(null);
+  let pdfCompressLevel = $state<'light' | 'balanced' | 'strong'>('balanced');
+
+  const pdfCompressPresets: PresetOption[] = [
+    { id: 'light', label: 'Léger · Rapide', hint: 'Purge objets orphelins & flux vides' },
+    { id: 'balanced', label: 'Équilibré (Recommandé)', hint: 'FlateDecode complet + purge objets' },
+    { id: 'strong', label: 'Maximum · Poids mini', hint: 'Flate + suppression métadonnées/vignettes' },
+  ];
 
   // Security options
   let secMode = $state<'protect' | 'unlock'>('protect');
@@ -333,7 +341,7 @@
           const useReplace = replaceOriginal && canReplaceInPlace;
           const out = useReplace ? null : await pickOutputFile('compresse.pdf', 'pdf');
           if (!useReplace && !out) break;
-          const r = await api.pdfCompress(files[0], out, useReplace);
+          const r = await api.pdfCompress(files[0], out, useReplace, pdfCompressLevel);
           lastOutputPath = r.outputPath;
           lastCompressReport = {
             originalBytes: r.originalBytes,
@@ -615,6 +623,13 @@
             </div>
           {/each}
         </div>
+      {:else if tool.id === 'pdf.compress'}
+        <PresetChips
+          title="Mode de compression PDF prédéfini"
+          items={pdfCompressPresets}
+          activeId={pdfCompressLevel}
+          onselect={(id) => (pdfCompressLevel = id as 'light' | 'balanced' | 'strong')}
+        />
       {:else if tool.id === 'pdf.watermark'}
         <div class="opt-grid">
           <label class="check">

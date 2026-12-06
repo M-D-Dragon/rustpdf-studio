@@ -5,9 +5,9 @@ use crate::modules::pdf::inspect::{
     export_pdf_text, extract_pdf_images, inspect_pdf, update_metadata, PdfInspection, PdfMetadata,
 };
 use crate::modules::pdf::ops::{
-    compress_pdf, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf_with_permissions, redact_pdf,
-    sign_pdf, split_pdf, stamp_pdf, unlock_pdf, CompressReport, PdfEstimate, RedactReport,
-    SignOptions, StampOptions,
+    compress_pdf_with_level, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf_with_permissions,
+    redact_pdf, sign_pdf, split_pdf, stamp_pdf, unlock_pdf, CompressReport, PdfEstimate,
+    RedactReport, SignOptions, StampOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -326,6 +326,7 @@ pub async fn pdf_compress(
     input: String,
     output_path: Option<String>,
     replace_original: Option<bool>,
+    level: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<CompressReport> {
@@ -344,9 +345,10 @@ pub async fn pdf_compress(
     let jobs_ref = jobs.clone();
     let in_clone = in_path.clone();
     let work_clone = work_out.clone();
+    let level_clean = level.unwrap_or_else(|| "balanced".into());
 
     let res = tokio::task::spawn_blocking(move || {
-        compress_pdf(&in_clone, &work_clone, |pct, msg| {
+        compress_pdf_with_level(&in_clone, &work_clone, &level_clean, |pct, msg| {
             jobs_ref.update_progress(
                 Some(&app_clone),
                 &job_id,

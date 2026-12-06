@@ -547,7 +547,29 @@ pub fn scan_engine_updates() -> HashMap<String, String> {
     map
 }
 
-/// Installs or updates a whitelisted external engine directly from the app (winget -> scoop -> cargo).
+#[cfg(windows)]
+fn refresh_process_path_from_registry() {
+    let ps = r#"
+$m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$u = [Environment]::GetEnvironmentVariable('Path', 'User')
+$parts = @($u, $m) | Where-Object { $_ } | ForEach-Object { $_ -split ';' } | Where-Object { $_.Trim() -ne '' } | Select-Object -Unique
+$parts -join ';'
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps]);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let merged = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !merged.is_empty() {
+                std::env::set_var("PATH", merged);
+            }
+        }
+    }
+}
+
+/// Installs or updates a whitelisted external engine on the actual OS (`winget` / `scoop` / `cargo`),
+/// refreshes process PATH from system registry, and re-probes the newly active system version.
 pub async fn install_or_update_engine(
     engine_id: &str,
     upgrade: bool,
@@ -562,9 +584,9 @@ pub async fn install_or_update_engine(
 
     let action = if upgrade { "update" } else { "install" }.to_string();
     let op_label = if upgrade {
-        format!("Mise à jour : {}", spec.name)
+        format!("Mise à jour système : {}", spec.name)
     } else {
-        format!("Installation : {}", spec.name)
+        format!("Installation système : {}", spec.name)
     };
 
     let (job, token) = jobs.register_job("settings.engines", &op_label);
@@ -576,7 +598,7 @@ pub async fn install_or_update_engine(
         JobUpdate {
             status: JobStatus::Running,
             progress: 12,
-            message: format!("Préparation de l'opération pour {}...", spec.name),
+            message: format!("Préparation de l'opération système pour {}...", spec.name),
             output_path: None,
             error_message: None,
         },
@@ -588,31 +610,89 @@ pub async fn install_or_update_engine(
     let scoop_pkg = spec.scoop_pkg.map(str::to_string);
     let cargo_pkg = spec.cargo_pkg.map(str::to_string);
     let action_c = action.clone();
+    let existing_path_hint = match engine_id {
+        "ffmpeg" => settings.ffmpeg_path.clone(),
+        "libreoffice" => settings.libreoffice_path.clone(),
+        "tectonic" => settings.tectonic_path.clone(),
+        "tesseract" => settings.tesseract_path.clone(),
+        "ghostscript" => settings.ghostscript_path.clone(),
+        _ => None,
+    };
 
     let exec_res = tokio::task::spawn_blocking(move || -> AppResult<(String, String)> {
         if token.is_cancelled() {
             return Err(AppError::Cancelled);
         }
 
+        let prefer_scoop = existing_path_hint
+            .as_deref()
+            .map(|p| p.to_ascii_lowercase().contains("scoop"))
+            .unwrap_or(false);
+
+        if prefer_scoop {
+            if let Some(ref sp) = scoop_pkg {
+                if let Ok(scoop_bin) = which::which("scoop") {
+                    let mut cmd = Command::new(scoop_bin);
+                    apply_no_window(&mut cmd);
+                    cmd.args([if upgrade { "update" } else { "install" }, sp]);
+                    let out = cmd.output()?;
+                    if out.status.success() {
+                        #[cfg(windows)]
+                        refresh_process_path_from_registry();
+                        return Ok((
+                            "scoop".into(),
+                            format!("{spec_name} mis à jour/installé sur le système via Scoop."),
+                        ));
+                    }
+                }
+            }
+        }
+
         #[cfg(windows)]
         if let Some(wid) = winget_id {
             if which::which("winget").is_ok() {
+                let first_sub = if upgrade { "upgrade" } else { "install" };
                 let mut cmd = Command::new("winget");
                 apply_no_window(&mut cmd);
                 cmd.args([
-                    if upgrade { "upgrade" } else { "install" },
+                    first_sub,
                     "--id",
                     &wid,
                     "-e",
+                    "--force",
                     "--accept-package-agreements",
                     "--accept-source-agreements",
                     "--disable-interactivity",
                 ]);
                 let out = cmd.output()?;
                 if out.status.success() {
+                    refresh_process_path_from_registry();
                     return Ok((
                         "winget".into(),
-                        format!("{spec_name} installé/mis à jour via Winget."),
+                        format!("{spec_name} installé/remplacé sur le système via Winget."),
+                    ));
+                }
+
+                // If `upgrade` failed (package not yet tracked by Winget) or `install` found existing pkg, run fallback verb
+                let fallback_sub = if upgrade { "install" } else { "upgrade" };
+                let mut cmd2 = Command::new("winget");
+                apply_no_window(&mut cmd2);
+                cmd2.args([
+                    fallback_sub,
+                    "--id",
+                    &wid,
+                    "-e",
+                    "--force",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ]);
+                let out2 = cmd2.output()?;
+                if out2.status.success() {
+                    refresh_process_path_from_registry();
+                    return Ok((
+                        "winget".into(),
+                        format!("{spec_name} installé/mis à jour sur le système via Winget."),
                     ));
                 }
             }
@@ -625,9 +705,11 @@ pub async fn install_or_update_engine(
                 cmd.args([if upgrade { "update" } else { "install" }, &sp]);
                 let out = cmd.output()?;
                 if out.status.success() {
+                    #[cfg(windows)]
+                    refresh_process_path_from_registry();
                     return Ok((
                         "scoop".into(),
-                        format!("{spec_name} installé/mis à jour via Scoop."),
+                        format!("{spec_name} installé/mis à jour sur le système via Scoop."),
                     ));
                 }
             }
@@ -637,10 +719,12 @@ pub async fn install_or_update_engine(
             if let Ok(cargo_bin) = which::which("cargo") {
                 let mut cmd = Command::new(cargo_bin);
                 apply_no_window(&mut cmd);
-                cmd.args(["install", &cp]);
+                cmd.args(["install", &cp, "--force"]);
                 let out = cmd.output()?;
                 if out.status.success() {
-                    return Ok(("cargo".into(), format!("{spec_name} compilé via Cargo.")));
+                    #[cfg(windows)]
+                    refresh_process_path_from_registry();
+                    return Ok(("cargo".into(), format!("{spec_name} compilé et installé via Cargo.")));
                 }
             }
         }
@@ -654,21 +738,41 @@ pub async fn install_or_update_engine(
     .map_err(|e| AppError::Processing(e.to_string()))?;
 
     match exec_res {
-        Ok((method_used, message)) => {
-            let detected = find_via_terminal_command(spec.candidates)
-                .or_else(|| resolve_binary(None, spec.candidates))
-                .or_else(|| {
-                    let custom = match spec.id {
-                        "ffmpeg" => settings.ffmpeg_path.as_deref(),
-                        "libreoffice" => settings.libreoffice_path.as_deref(),
-                        "tectonic" => settings.tectonic_path.as_deref(),
-                        "tesseract" => settings.tesseract_path.as_deref(),
-                        "ghostscript" => settings.ghostscript_path.as_deref(),
-                        _ => None,
-                    };
-                    resolve_binary(custom, spec.candidates)
-                })
-                .map(|p| clean_display_path(&p));
+        Ok((method_used, mut message)) => {
+            // Prioritize Winget Links or Terminal PATH if Winget performed the install/upgrade so newer binary wins over old paths!
+            let detected_pb = if method_used == "winget" {
+                let winget_link = std::env::var_os("USERPROFILE").and_then(|h| {
+                    let base = PathBuf::from(h)
+                        .join("AppData")
+                        .join("Local")
+                        .join("Microsoft")
+                        .join("WinGet")
+                        .join("Links");
+                    spec.candidates
+                        .iter()
+                        .map(|c| base.join(format!("{c}.exe")))
+                        .find(|p| p.is_file())
+                });
+                winget_link
+                    .or_else(|| find_via_terminal_command(spec.candidates))
+                    .or_else(|| search_standard_locations(spec.candidates))
+            } else {
+                find_via_terminal_command(spec.candidates)
+                    .or_else(|| search_standard_locations(spec.candidates))
+                    .or_else(|| resolve_binary(None, spec.candidates))
+            };
+
+            let version = detected_pb
+                .as_deref()
+                .and_then(|p| read_binary_version(p, spec.id));
+            let detected = detected_pb.map(|p| clean_display_path(&p));
+            if let Some(ref v) = version {
+                message = format!("{message} ({v})");
+            }
+
+            if engine_id == "ffmpeg" {
+                crate::modules::media::invalidate_gpu_cache().await;
+            }
 
             jobs.update_progress(
                 Some(&app),

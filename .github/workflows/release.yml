@@ -62,7 +62,7 @@ jobs:
           } else {
             $d = Get-Date -Format "yyyyMMdd-HHmm"
             $isNightly = ("${{ inputs.channel }}" -ne "stable")
-            $tag = if ($isNightly) { "nightly-$d" } else { "v0.8.0" }
+            $tag = if ($isNightly) { "nightly-$d" } else { "v0.8.1" }
             $pre = if ($isNightly) { "true" } else { "false" }
             $title = if ($isNightly) { "RustPDF Studio Nightly ($d)" } else { "RustPDF Studio $tag" }
             "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

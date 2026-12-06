@@ -14,6 +14,7 @@
     FolderArchive,
     FolderKanban,
     History,
+    Cpu,
     Settings,
   } from 'lucide-svelte';
 
@@ -37,6 +38,7 @@
     { id: 'archive', key: 'archive', icon: FolderArchive, group: 'modules' },
     { id: 'projects', key: 'projects', icon: FolderKanban, group: 'workspace' },
     { id: 'history', key: 'history', icon: History, group: 'workspace' },
+    { id: 'system', key: 'system', icon: Cpu, group: 'workspace' },
     { id: 'settings', key: 'settings', icon: Settings, group: 'workspace' },
   ];
 

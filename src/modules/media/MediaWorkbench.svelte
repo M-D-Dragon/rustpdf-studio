@@ -17,6 +17,7 @@
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import BeforeAfterSlider from '$lib/components/BeforeAfterSlider.svelte';
   import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
+  import PresetChips, { type PresetOption } from '$lib/components/PresetChips.svelte';
   import {
     ArrowLeft,
     Play,
@@ -100,6 +101,87 @@
   let vidFlipH = $state(false);
   let vidFlipV = $state(false);
   let playbackSpeed = $state(1.0);
+  let activeVideoPreset = $state('balanced');
+  let activeAudioPreset = $state('mp3_192');
+
+  const videoCompressPresets: PresetOption[] = [
+    { id: 'balanced', label: 'Équilibré (Recommandé)', hint: 'H.264 · CRF 26 · Rapide GPU' },
+    { id: 'discord', label: 'Discord / Web < 25 Mo', hint: 'MP4 720p · Cible 20 Mo · AAC 96k' },
+    { id: 'compact_hevc', label: 'Ultra-Compact H.265', hint: 'HEVC · -35% poids · 720p' },
+    { id: 'compact_av1', label: 'AV1 Nouvelle Génération', hint: 'AV1 NVENC/QSV/SVT · CRF 30' },
+    { id: 'mobile_480', label: 'Mobile / Partage 480p', hint: 'H.264 480p · CRF 28 · Léger' },
+    { id: 'archive', label: 'Qualité Archive HD', hint: 'H.264 · CRF 20 · Origine intacte' },
+  ];
+
+  const audioPresets: PresetOption[] = [
+    { id: 'mp3_192', label: 'Équilibré MP3', hint: 'MP3 192 kbps · Universel' },
+    { id: 'voice_96', label: 'Voix / Podcast Compact', hint: 'MP3 96 kbps · Poids mini' },
+    { id: 'opus_112', label: 'Opus Ultra-Compact', hint: 'Opus 112 kbps · Haute efficacité' },
+    { id: 'mp3_320', label: 'MP3 Haute Fidélité', hint: 'MP3 320 kbps · Qualité max' },
+    { id: 'flac', label: 'FLAC Sans perte', hint: 'Lossless · Archive audio' },
+  ];
+
+  function applyVideoPreset(id: string) {
+    activeVideoPreset = id;
+    videoFormat = 'mp4';
+    if (id === 'balanced') {
+      codec = 'h264';
+      compressionLevel = 'balanced';
+      crf = 26;
+      compressHeight = null;
+      targetSizeMb = 0;
+    } else if (id === 'discord') {
+      codec = 'h264';
+      compressionLevel = 'strong';
+      crf = 30;
+      compressHeight = 720;
+      targetSizeMb = 20;
+    } else if (id === 'compact_hevc') {
+      codec = 'hevc';
+      compressionLevel = 'strong';
+      crf = 29;
+      compressHeight = 720;
+      targetSizeMb = 0;
+    } else if (id === 'compact_av1') {
+      codec = 'av1';
+      compressionLevel = 'balanced';
+      crf = 30;
+      compressHeight = 1080;
+      targetSizeMb = 0;
+    } else if (id === 'mobile_480') {
+      codec = 'h264';
+      compressionLevel = 'strong';
+      crf = 28;
+      compressHeight = 480;
+      targetSizeMb = 0;
+    } else if (id === 'archive') {
+      codec = 'h264';
+      compressionLevel = 'light';
+      crf = 20;
+      compressHeight = null;
+      targetSizeMb = 0;
+    }
+  }
+
+  function applyAudioPreset(id: string) {
+    activeAudioPreset = id;
+    if (id === 'voice_96') {
+      audioFormat = 'mp3';
+      bitrate = 96;
+    } else if (id === 'mp3_192') {
+      audioFormat = 'mp3';
+      bitrate = 192;
+    } else if (id === 'mp3_320') {
+      audioFormat = 'mp3';
+      bitrate = 320;
+    } else if (id === 'opus_112') {
+      audioFormat = 'opus';
+      bitrate = 112;
+    } else if (id === 'flac') {
+      audioFormat = 'flac';
+      bitrate = 320;
+    }
+  }
 
   // Multi-video parallel controls
   let parallelism = $state(2);
@@ -924,6 +1006,14 @@
       {/if}
 
       {#if isAudioTool}
+        {#if effectiveAudioOp === 'convert' || effectiveAudioOp === 'merge'}
+          <PresetChips
+            title="Modes prédéfinis Audio"
+            items={audioPresets}
+            activeId={activeAudioPreset}
+            onselect={applyAudioPreset}
+          />
+        {/if}
         <div class="opt-grid">
           {#if isLegacyMedia}
             <label class="field">
@@ -953,10 +1043,12 @@
             <label class="field">
               <span>Qualité / Bitrate (kbps)</span>
               <select class="select" bind:value={bitrate}>
+                <option value={96}>96 kbps (Voix / Ultra-compact)</option>
+                <option value={112}>112 kbps (Opus / Compact)</option>
                 <option value={128}>128 kbps (Compact)</option>
                 <option value={192}>192 kbps (Standard)</option>
                 <option value={256}>256 kbps (Élevé)</option>
-                <option value={320}>320 kbps (Maximum MP3)</option>
+                <option value={320}>320 kbps (Maximum)</option>
               </select>
             </label>
           {/if}
@@ -1000,6 +1092,15 @@
           {/if}
         </div>
       {:else}
+        {#if effectiveVideoOp === 'compress'}
+          <PresetChips
+            title="Modes de compression Vidéo prédéfinis (1 clic)"
+            items={videoCompressPresets}
+            activeId={activeVideoPreset}
+            onselect={applyVideoPreset}
+          />
+        {/if}
+
         {#if files.length > 1 && effectiveVideoOp !== 'merge'}
           <div class="multi-bar">
             <div class="multi-head">
@@ -1068,20 +1169,36 @@
             <label class="field">
               <span>Codec vidéo</span>
               <select class="select" bind:value={codec}>
-                <option value="h264">H.264 (Universel)</option>
-                <option value="hevc">H.265 / HEVC (Compact)</option>
+                <option value="h264">H.264 / AVC (Universel)</option>
+                <option value="hevc">H.265 / HEVC (Ultra-compact)</option>
+                <option value="av1">AV1 (NVENC/QSV/SVT Nouvelle Génération)</option>
+                <option value="vp9">VP9 (CPU / WebM)</option>
               </select>
             </label>
             <label class="field">
-              <span>Accélération GPU</span>
+              <span>Encodeur GPU / CPU</span>
               <select class="select" bind:value={hwMode}>
                 <option value="auto">
-                  Auto ({gpuCaps?.h264Encoder ?? 'CPU rapide'})
+                  Auto GPU ({gpuCaps?.h264Encoder ?? gpuCaps?.hevcEncoder ?? gpuCaps?.av1Encoder ?? 'CPU multi-cœurs'})
                 </option>
-                <option value="nvenc">NVIDIA NVENC</option>
-                <option value="amf">AMD Radeon AMF</option>
-                <option value="qsv">Intel QuickSync</option>
-                <option value="cpu">CPU multi-cœurs</option>
+                <option value="nvenc">NVIDIA NVENC (H.264 / HEVC / AV1)</option>
+                <option value="amf">AMD Radeon AMF (H.264 / HEVC / AV1)</option>
+                <option value="qsv">Intel QuickSync QSV (H.264 / HEVC / AV1)</option>
+                <option value="videotoolbox">Apple VideoToolbox (macOS GPU)</option>
+                <option value="cpu">CPU multi-cœurs (libx264 / x265 / SVT-AV1 / VP9)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Vitesse encodeur (Preset GPU/CPU)</span>
+              <select class="select" bind:value={speedPreset}>
+                <option value="auto">Auto (Équilibré)</option>
+                <option value="ultrafast">Ultra-rapide (Max vitesse CPU / GPU p1)</option>
+                <option value="superfast">Super-rapide (p2)</option>
+                <option value="veryfast">Très rapide (veryfast / p3)</option>
+                <option value="faster">Rapide+ (faster / p4)</option>
+                <option value="fast">Qualitatif rapide (fast / p5)</option>
+                <option value="medium">Standard Qualité (medium)</option>
+                <option value="slow">Compression maximale (slow · SVT-AV1/x264)</option>
               </select>
             </label>
           {/if}

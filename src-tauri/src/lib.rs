@@ -7,6 +7,7 @@ pub mod modules;
 pub mod security;
 pub mod services;
 pub mod storage;
+pub mod system;
 pub mod updater;
 
 use database::Database;
@@ -19,6 +20,13 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
@@ -51,6 +59,9 @@ pub fn run() {
             commands::install_external_engine,
             commands::check_app_update,
             commands::install_app_update,
+            commands::get_app_install_info,
+            commands::uninstall_app,
+            commands::get_hardware_info,
             commands::list_jobs,
             commands::cancel_job,
             commands::clean_temp_dir,

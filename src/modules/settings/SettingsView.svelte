@@ -33,6 +33,8 @@
   let checkingEngineUpdates = $state(false);
   let busyEngineId = $state<string | null>(null);
   let detectReport = $state<EngineAutoDetectReport | null>(null);
+  let uninstallingApp = $state(false);
+  let confirmUninstall = $state(false);
 
   onMount(async () => {
     if (!appStore.settings) {
@@ -134,12 +136,14 @@
     }
   }
 
-  async function launchAppUpdate() {
+  async function launchAppUpdate(urlOverride?: string, nameOverride?: string) {
     const info = appStore.updateInfo;
-    if (!info?.assetUrl || !info?.assetName) return;
+    const url = urlOverride ?? info?.assetUrl;
+    const name = nameOverride ?? info?.assetName;
+    if (!url || !name) return;
     installingAppUpdate = true;
     try {
-      const downloaded = await api.installAppUpdate(info.assetUrl, info.assetName);
+      const downloaded = await api.installAppUpdate(url, name);
       appStore.notify(
         'success',
         'Installateur téléchargé et lancé',
@@ -149,6 +153,19 @@
       appStore.notify('error', 'Échec du téléchargement', formatBackendError(err));
     } finally {
       installingAppUpdate = false;
+    }
+  }
+
+  async function launchAppUninstall() {
+    uninstallingApp = true;
+    try {
+      const msg = await api.uninstallApp();
+      appStore.notify('info', 'Désinstallation lancée', msg);
+      confirmUninstall = false;
+    } catch (err) {
+      appStore.notify('error', 'Désinstallation impossible', formatBackendError(err));
+    } finally {
+      uninstallingApp = false;
     }
   }
 
@@ -417,20 +434,50 @@
                   <span class="badge badge-planned">Nightly</span>
                 {/if}
               </div>
-              <div class="update-actions">
+              <div class="update-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
                 {#if upd.updateAvailable && upd.assetUrl && upd.assetName}
                   <button
                     type="button"
                     class="btn btn-primary btn-xs"
                     disabled={installingAppUpdate}
-                    onclick={launchAppUpdate}
+                    onclick={() => launchAppUpdate()}
                   >
                     <Download size={13} />
-                    {installingAppUpdate ? 'Téléchargement...' : `Télécharger & installer (${upd.assetName})`}
+                    {installingAppUpdate ? 'Téléchargement...' : `Mettre à jour (${upd.assetName})`}
+                  </button>
+                {/if}
+                {#if upd.updateAvailable && upd.altAssetUrl && upd.altAssetName}
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs"
+                    disabled={installingAppUpdate}
+                    onclick={() => launchAppUpdate(upd.altAssetUrl!, upd.altAssetName!)}
+                  >
+                    <Download size={13} /> {upd.altAssetName}
+                  </button>
+                {/if}
+                {#if upd.installInfo?.canUninstall && !confirmUninstall}
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs"
+                    onclick={() => (confirmUninstall = true)}
+                  >
+                    <Trash2 size={13} /> Désinstaller ({upd.installInfo.installKind.toUpperCase()})
                   </button>
                 {/if}
               </div>
             </div>
+            {#if confirmUninstall}
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:6px;">
+                <span class="sec-note">Lancer la désinstallation Windows ({upd.installInfo.installKind.toUpperCase()}) ?</span>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn btn-secondary btn-xs" onclick={() => (confirmUninstall = false)}>Annuler</button>
+                  <button type="button" class="btn btn-primary btn-xs" disabled={uninstallingApp} onclick={launchAppUninstall}>
+                    <Trash2 size={13} /> {uninstallingApp ? 'Ouverture...' : 'Confirmer désinstallation'}
+                  </button>
+                </div>
+              </div>
+            {/if}
             {#if upd.releaseNotes}
               <p class="update-notes">{upd.releaseNotes.slice(0, 280)}{upd.releaseNotes.length > 280 ? '…' : ''}</p>
             {/if}
@@ -533,17 +580,22 @@
                   onclick={() => installOrUpgradeEngine(eng.id, false)}
                 >
                   <Download size={13} />
-                  {busyEngineId === eng.id ? 'Installation...' : 'Installer'}
+                  {busyEngineId === eng.id ? 'Installation système...' : 'Installer sur le PC'}
                 </button>
-              {:else if eng.available && eng.updateAvailable}
+              {:else if eng.available && eng.installMethod !== 'manual'}
                 <button
                   type="button"
                   class="btn btn-secondary btn-xs"
                   disabled={busyEngineId !== null}
                   onclick={() => installOrUpgradeEngine(eng.id, true)}
+                  title="Installe ou remplace la version système active (Winget / Scoop) et rafraîchit le PATH"
                 >
                   <ArrowUpCircle size={13} />
-                  {busyEngineId === eng.id ? 'Mise à jour...' : 'Mettre à jour'}
+                  {busyEngineId === eng.id
+                    ? 'Mise à jour système...'
+                    : eng.updateAvailable
+                      ? `Mettre à jour (${eng.updateAvailable})`
+                      : 'Mettre à niveau / Réinstaller'}
                 </button>
               {/if}
               <span class="badge {eng.available ? 'badge-ready' : 'badge-missing'}">

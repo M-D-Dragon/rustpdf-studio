@@ -13,6 +13,7 @@
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
+  import PresetChips, { type PresetOption } from '$lib/components/PresetChips.svelte';
   import { ArrowLeft, Play, CheckCircle2, AlertTriangle, FolderOpen } from 'lucide-svelte';
 
   type BatchMode =
@@ -56,6 +57,56 @@
   let pageNumbers = $state(true);
   let protectPassword = $state('');
   let normalizeAudio = $state(false);
+  let activeBatchPreset = $state('balanced');
+
+  const batchVideoPresets: PresetOption[] = [
+    { id: 'balanced', label: 'Équilibré GPU', hint: 'H.264 · CRF 26' },
+    { id: 'compact_hevc', label: 'Ultra-Compact HEVC', hint: 'H.265 · 720p · CRF 29' },
+    { id: 'av1_next', label: 'AV1 (NVENC/SVT)', hint: 'AV1 · CRF 30' },
+    { id: 'web_480', label: 'Web 480p Léger', hint: 'H.264 · 480p · CRF 28' },
+  ];
+
+  const batchImagePresets: PresetOption[] = [
+    { id: 'webp_75', label: 'WebP Ultra-Léger (75%)', hint: 'Compact & net' },
+    { id: 'webp_85', label: 'WebP Équilibré (85%)', hint: 'Recommandé' },
+    { id: 'jpg_82', label: 'JPEG Universel (82%)', hint: 'Compatibilité max' },
+  ];
+
+  function applyBatchVideoPreset(id: string) {
+    activeBatchPreset = id;
+    format = 'mp4';
+    if (id === 'balanced') {
+      codec = 'h264';
+      crf = 26;
+      targetHeight = null;
+    } else if (id === 'compact_hevc') {
+      codec = 'hevc';
+      crf = 29;
+      targetHeight = 720;
+    } else if (id === 'av1_next') {
+      codec = 'av1';
+      crf = 30;
+      targetHeight = 1080;
+    } else if (id === 'web_480') {
+      codec = 'h264';
+      crf = 28;
+      targetHeight = 480;
+    }
+  }
+
+  function applyBatchImagePreset(id: string) {
+    activeBatchPreset = id;
+    if (id === 'webp_75') {
+      format = 'webp';
+      quality = 75;
+    } else if (id === 'webp_85') {
+      format = 'webp';
+      quality = 85;
+    } else if (id === 'jpg_82') {
+      format = 'jpg';
+      quality = 82;
+    }
+  }
 
   onMount(async () => {
     try {
@@ -226,6 +277,22 @@
     <ToolGuideBanner toolId={tool.id} />
 
     <div class="panel wb-card">
+      {#if mode === 'video_compress' || mode === 'video_enhance'}
+        <PresetChips
+          title="Modes prédéfinis Vidéo en lot"
+          items={batchVideoPresets}
+          activeId={activeBatchPreset}
+          onselect={applyBatchVideoPreset}
+        />
+      {:else if mode === 'image_convert' || mode === 'image_resize'}
+        <PresetChips
+          title="Modes prédéfinis Image en lot"
+          items={batchImagePresets}
+          activeId={activeBatchPreset}
+          onselect={applyBatchImagePreset}
+        />
+      {/if}
+
       <div class="opt-grid">
         <label class="field">
           <span>Opération du lot (14 modes)</span>
@@ -267,20 +334,34 @@
             </select>
           </label>
           <label class="field">
-            <span>Codec & GPU</span>
+            <span>Codec vidéo</span>
             <select class="select" bind:value={codec}>
-              <option value="h264">H.264 (Universel)</option>
+              <option value="h264">H.264 / AVC (Universel)</option>
               <option value="hevc">H.265 / HEVC (Compact)</option>
+              <option value="av1">AV1 (NVENC/QSV/SVT-AV1)</option>
+              <option value="vp9">VP9 (WebM CPU)</option>
             </select>
           </label>
           <label class="field">
-            <span>Accélération GPU</span>
+            <span>Encodeur GPU / CPU</span>
             <select class="select" bind:value={hwMode}>
               <option value="auto">Auto (GPU si dispo)</option>
               <option value="nvenc">NVIDIA NVENC</option>
               <option value="amf">AMD Radeon AMF</option>
               <option value="qsv">Intel QuickSync</option>
+              <option value="videotoolbox">Apple VideoToolbox</option>
               <option value="cpu">CPU multi-cœurs</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Vitesse encodeur</span>
+            <select class="select" bind:value={speedPreset}>
+              <option value="auto">Auto (Rapide)</option>
+              <option value="ultrafast">Ultra-rapide</option>
+              <option value="veryfast">Très rapide</option>
+              <option value="fast">Qualitatif rapide</option>
+              <option value="medium">Qualité standard</option>
+              <option value="slow">Compression max (slow)</option>
             </select>
           </label>
           <label class="field">

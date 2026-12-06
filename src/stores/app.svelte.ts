@@ -22,6 +22,7 @@ export type NavSection =
   | 'archive'
   | 'projects'
   | 'history'
+  | 'system'
   | 'settings';
 
 export interface ToastMessage {

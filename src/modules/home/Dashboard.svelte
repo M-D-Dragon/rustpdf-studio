@@ -16,6 +16,8 @@
     ShieldCheck,
     Clock,
     HelpCircle,
+    Cpu,
+    FolderArchive,
   } from 'lucide-svelte';
 
   let localSearch = $state('');
@@ -85,6 +87,14 @@
         <button type="button" class="btn btn-primary" onclick={() => appStore.navigate('all-tools')}>
           {tr(appStore.language, 'fullCatalog')} <ArrowRight size={15} />
         </button>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('storage.zip_extract')}>
+          <FolderArchive size={16} />
+          <span>Dézippeur Économe SSD</span>
+        </button>
+        <button type="button" class="quick-btn" onclick={() => appStore.navigate('system')}>
+          <Cpu size={16} />
+          <span>Système & Matériel PC</span>
+        </button>
       </div>
     </div>
 
@@ -106,6 +116,14 @@
         <button type="button" class="quick-btn" onclick={() => appStore.openTool('batch.queue')}>
           <Layers size={16} />
           <span>Traitement par lots (Batch)</span>
+        </button>
+        <button type="button" class="quick-btn" onclick={() => appStore.openTool('storage.zip_extract')}>
+          <FolderArchive size={16} />
+          <span>Dézippeur Économe SSD</span>
+        </button>
+        <button type="button" class="quick-btn" onclick={() => appStore.navigate('system')}>
+          <Cpu size={16} />
+          <span>Système & Matériel PC</span>
         </button>
       </div>
     </div>
