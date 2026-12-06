@@ -9,7 +9,7 @@ use tauri::AppHandle;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-pub const APP_DISPLAY_VERSION: &str = "0.8.1.1";
+pub const APP_DISPLAY_VERSION: &str = "0.8.2";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -476,15 +476,11 @@ pub async fn check_github_update(
         let newer = is_newer_tag(&cur_clone, &rel.tag_name, &ch_clone);
         let (asset, alt_asset) = pick_installer_assets(&rel.assets, &inst_clone.install_kind);
         let status_message = if newer {
-            format!(
-                "Nouvelle version {} disponible ({}) !",
-                rel.tag_name,
-                if rel.prerelease { "Nightly" } else { "Stable" }
-            )
+            format!("Nouvelle version {} disponible !", rel.tag_name)
         } else {
             format!(
-                "À jour — v{} (dernière {} : {}).",
-                cur_clone, ch_clone, rel.tag_name
+                "À jour — v{} (dernière release : {}).",
+                cur_clone, rel.tag_name
             )
         };
 
@@ -721,9 +717,9 @@ mod tests {
             "MohamedDaboub/rustpdf-studio"
         );
         assert!(validate_repo_slug("bad/repo/extra").is_err());
-        assert!(is_newer_tag("0.7.2", "v0.7.3", "stable"));
-        assert!(!is_newer_tag("0.7.2", "v0.7.2", "stable"));
-        assert!(is_newer_tag("0.7.2", "nightly-20261201", "nightly"));
-        assert!(!is_newer_tag("0.7.2", "nightly-20261201", "stable"));
+        assert!(is_newer_tag("0.8.1", "v0.8.1.1", "stable"));
+        assert!(is_newer_tag("0.8.1", "v0.8.2", "stable"));
+        assert!(!is_newer_tag("0.8.2", "v0.8.2", "stable"));
+        assert!(is_newer_tag("0.8.2", "v0.8.2.1", "stable"));
     }
 }

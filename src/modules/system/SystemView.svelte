@@ -477,20 +477,22 @@
               <strong>{upd.statusMessage}</strong>
             </div>
             <div class="quick-tools">
-              {#if upd.updateAvailable && upd.assetUrl && upd.assetName}
+              {#if upd.assetUrl && upd.assetName}
                 <button
                   type="button"
-                  class="btn btn-primary btn-xs"
+                  class="btn {upd.updateAvailable ? 'btn-primary' : 'btn-secondary'} btn-xs"
                   disabled={updatingApp}
                   onclick={() => installUpdate(upd.assetUrl!, upd.assetName!)}
                 >
                   <Download size={13} />
                   {updatingApp
                     ? 'Téléchargement & installation...'
-                    : `Mettre à jour & relancer (${upd.assetName})`}
+                    : upd.updateAvailable
+                      ? `Mettre à jour & relancer (${upd.assetName})`
+                      : `Réinstaller (${upd.assetName})`}
                 </button>
               {/if}
-              {#if upd.updateAvailable && upd.altAssetUrl && upd.altAssetName}
+              {#if upd.altAssetUrl && upd.altAssetName}
                 <button
                   type="button"
                   class="btn btn-secondary btn-xs"

@@ -381,13 +381,13 @@
         {/if}
       </section>
 
-      <!-- App Updates & Nightly Channel -->
+      <!-- App Updates -->
       <section class="panel card-sec span-full">
         <div class="sec-head-row">
           <div>
-            <h2>Mises à jour & Canal Nightly (GitHub Releases)</h2>
+            <h2>Mises à jour de l’application (GitHub Releases)</h2>
             <p class="sec-note">
-              Détecte automatiquement vos nouvelles versions stables ou pré-versions Nightly publiées sur GitHub.
+              Détecte automatiquement les nouvelles versions et correctifs publiés sur GitHub Releases.
             </p>
           </div>
           <button
@@ -402,15 +402,7 @@
         </div>
 
         <div class="form-grid">
-          <label class="field">
-            <span>Canal de mise à jour</span>
-            <select class="select" bind:value={draft.updateChannel}>
-              <option value="stable">Stable (Releases officielles)</option>
-              <option value="nightly">Nightly (Pré-versions & nouveautés en avance)</option>
-            </select>
-          </label>
-
-          <label class="field">
+          <label class="field span-2">
             <span>Dépôt GitHub (propriétaire/dépôt)</span>
             <input class="input font-mono" type="text" placeholder="MohamedDaboub/rustpdf-studio" bind:value={draft.updateRepo} />
           </label>
@@ -430,25 +422,24 @@
               <div class="update-title">
                 <Sparkles size={15} />
                 <strong>{upd.statusMessage}</strong>
-                {#if upd.isPrerelease}
-                  <span class="badge badge-planned">Nightly</span>
-                {/if}
               </div>
               <div class="update-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
-                {#if upd.updateAvailable && upd.assetUrl && upd.assetName}
+                {#if upd.assetUrl && upd.assetName}
                   <button
                     type="button"
-                    class="btn btn-primary btn-xs"
+                    class="btn {upd.updateAvailable ? 'btn-primary' : 'btn-secondary'} btn-xs"
                     disabled={installingAppUpdate}
                     onclick={() => launchAppUpdate()}
                   >
                     <Download size={13} />
                     {installingAppUpdate
                       ? 'Téléchargement & redémarrage...'
-                      : `Installer & relancer (${upd.assetName})`}
+                      : upd.updateAvailable
+                        ? `Installer & relancer (${upd.assetName})`
+                        : `Réinstaller (${upd.assetName})`}
                   </button>
                 {/if}
-                {#if upd.updateAvailable && upd.altAssetUrl && upd.altAssetName}
+                {#if upd.altAssetUrl && upd.altAssetName}
                   <button
                     type="button"
                     class="btn btn-secondary btn-xs"

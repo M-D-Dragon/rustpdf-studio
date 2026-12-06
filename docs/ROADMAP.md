@@ -110,6 +110,12 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.8.2 — Correctif Détection Hotfix, Suppression Builds Nightly & Fiabilisation Mise à jour *(Accompli)*
+- **Détection des mises à jour mineures & correctifs** : comparaison sémantique 4 segments (`0.8.1 < 0.8.1.1 < 0.8.2`) et possibilité de réinstaller directement la dernière release publiée depuis Paramètres ou Matériel PC.
+- **Suppression des builds Nightly automatiques** : retrait du déclencheur quotidien `schedule` et des pré-versions Nightly sur GitHub ; les releases sont uniquement publiées à la demande lors d'une nouvelle version.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.
