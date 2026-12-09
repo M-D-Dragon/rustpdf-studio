@@ -8,10 +8,37 @@ use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use image::{ImageFormat, RgbaImage};
 use lopdf::{dictionary, Document, Object, Stream};
 use serde::Serialize;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Renders selected PDF pages to PNG, JPEG, or WebP files using pure-Rust `hayro`.
+const B64_TBL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Encodes raw bytes into standard unpadded/padded Base64 ASCII.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_TBL[((n >> 18) & 63) as usize] as char);
+        out.push(B64_TBL[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            B64_TBL[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64_TBL[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Renders selected PDF pages to PNG, JPEG, WebP, TIFF, BMP, or standalone SVG files using pure-Rust `hayro`.
 pub fn pdf_to_images<F>(
     input: &Path,
     output_dir: &Path,
@@ -36,9 +63,14 @@ where
     let scale = (dpi.clamp(36.0, 300.0)) / 72.0;
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("page");
 
-    let (ext, img_fmt) = match format.to_ascii_lowercase().as_str() {
+    let norm_fmt = format.trim().to_ascii_lowercase();
+    let is_svg = norm_fmt == "svg";
+    let (ext, img_fmt) = match norm_fmt.as_str() {
         "jpg" | "jpeg" => ("jpg", ImageFormat::Jpeg),
         "webp" => ("webp", ImageFormat::WebP),
+        "tiff" | "tif" => ("tiff", ImageFormat::Tiff),
+        "bmp" => ("bmp", ImageFormat::Bmp),
+        "svg" => ("svg", ImageFormat::Png),
         _ => ("png", ImageFormat::Png),
     };
 
@@ -67,7 +99,6 @@ where
         let w = pixmap.width() as u32;
         let h = pixmap.height() as u32;
 
-        // Unpremultiply RGBA bytes (with WHITE background, alpha is 255)
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for px in pixmap.data() {
             rgba.push(px.r);
@@ -80,10 +111,23 @@ where
             .ok_or_else(|| AppError::Processing("tampon image invalide".into()))?;
         let out_file = output_dir.join(format!("{stem}_p{page_num:03}.{ext}"));
 
-        if img_fmt == ImageFormat::Jpeg {
+        if is_svg {
+            let mut png_bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(img_buf)
+                .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+                .map_err(|e| AppError::Processing(e.to_string()))?;
+            let b64 = encode_base64(&png_bytes);
+            let svg = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n  <image width=\"{w}\" height=\"{h}\" href=\"data:image/png;base64,{b64}\"/>\n</svg>\n"
+            );
+            std::fs::write(&out_file, svg.as_bytes())?;
+        } else if img_fmt == ImageFormat::Jpeg
+            || img_fmt == ImageFormat::Bmp
+            || img_fmt == ImageFormat::Tiff
+        {
             image::DynamicImage::ImageRgba8(img_buf)
                 .to_rgb8()
-                .save_with_format(&out_file, ImageFormat::Jpeg)
+                .save_with_format(&out_file, img_fmt)
                 .map_err(|e| AppError::Processing(e.to_string()))?;
         } else {
             img_buf
@@ -100,6 +144,35 @@ where
     }
 
     Ok(outputs)
+}
+
+/// Converts any decoded image format (JPEG, PNG, WebP, TIFF, BMP) into a `lopdf` image XObject.
+fn image_bytes_to_xobject(path: &Path, raw: Vec<u8>) -> AppResult<(Stream, f32, f32)> {
+    let dyn_img = image::load_from_memory(&raw)
+        .map_err(|e| AppError::Processing(format!("image illisible ({}) : {e}", path.display())))?;
+    let img_w = dyn_img.width() as f32;
+    let img_h = dyn_img.height() as f32;
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let direct_ok = matches!(ext.as_str(), "jpg" | "jpeg" | "png");
+    if direct_ok {
+        if let Ok(stream) = lopdf::xobject::image_from(raw) {
+            return Ok((stream, img_w, img_h));
+        }
+    }
+
+    let mut png_buf = Vec::new();
+    dyn_img
+        .write_to(&mut Cursor::new(&mut png_buf), ImageFormat::Png)
+        .map_err(|e| AppError::Processing(format!("réencodage PNG image échoué : {e}")))?;
+    let stream = lopdf::xobject::image_from(png_buf)
+        .map_err(|e| AppError::Processing(format!("conversion XObject échouée : {e}")))?;
+    Ok((stream, img_w, img_h))
 }
 
 /// Builds a multi-page PDF from a list of image files (`a4`, `letter`, or `fit`).
@@ -129,15 +202,7 @@ where
         }
 
         let bytes = std::fs::read(path)?;
-        let dyn_img = image::load_from_memory(&bytes).map_err(|e| {
-            AppError::Processing(format!("image illisible ({}) : {e}", path.display()))
-        })?;
-        let img_w = dyn_img.width() as f32;
-        let img_h = dyn_img.height() as f32;
-
-        // Re-encode non-JPEG formats cleanly via image_from (supports PNG/WebP/BMP/JPEG)
-        let img_stream = lopdf::xobject::image_from(bytes)
-            .map_err(|e| AppError::Processing(format!("conversion XObject échouée : {e}")))?;
+        let (img_stream, img_w, img_h) = image_bytes_to_xobject(path, bytes)?;
 
         let (page_w, page_h) = match page_mode {
             "a4" => (595.28f32, 841.89f32),

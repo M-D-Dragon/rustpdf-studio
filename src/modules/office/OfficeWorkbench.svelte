@@ -40,12 +40,22 @@
     csv_to_pdf: { label: 'CSV → PDF (Tableau natif Rust)', inExts: ['csv'], outExt: 'pdf' },
     pdf_to_csv: { label: 'PDF → CSV (Extraction native)', inExts: ['pdf'], outExt: 'csv' },
     md_to_pdf: { label: 'Markdown / Texte → PDF (Natif Rust)', inExts: ['md', 'txt'], outExt: 'pdf' },
+    html_to_pdf: { label: 'HTML (.html/.htm) → PDF (Natif Rust)', inExts: ['html', 'htm'], outExt: 'pdf' },
+    rtf_to_pdf: { label: 'RTF (.rtf) → PDF (Natif Rust)', inExts: ['rtf'], outExt: 'pdf' },
+    epub_to_pdf: { label: 'EPUB (.epub) → PDF (Natif Rust)', inExts: ['epub'], outExt: 'pdf' },
+    json_to_pdf: { label: 'JSON / XML / Log → PDF (Natif Rust)', inExts: ['json', 'xml', 'log'], outExt: 'pdf' },
     pdf_to_word: { label: 'PDF → Word (DOCX)', inExts: ['pdf'], outExt: 'docx' },
-    word_to_pdf: { label: 'Word (DOCX/ODT) → PDF', inExts: ['docx', 'doc', 'odt'], outExt: 'pdf' },
-    excel_to_pdf: { label: 'Excel (XLSX/ODS) → PDF', inExts: ['xlsx', 'xls', 'ods'], outExt: 'pdf' },
-    ppt_to_pdf: { label: 'PowerPoint (PPTX/ODP) → PDF', inExts: ['pptx', 'ppt', 'odp'], outExt: 'pdf' },
-    pdf_to_excel: { label: 'PDF → Excel (XLSX)', inExts: ['pdf'], outExt: 'xlsx' },
-    pdf_to_ppt: { label: 'PDF → PowerPoint (PPTX)', inExts: ['pdf'], outExt: 'pptx' },
+    word_to_pdf: { label: 'Word (DOCX/DOC/ODT) → PDF', inExts: ['docx', 'doc', 'odt'], outExt: 'pdf' },
+    excel_to_pdf: { label: 'Excel (XLSX/ODS/XLS) → PDF', inExts: ['xlsx', 'ods', 'xls'], outExt: 'pdf' },
+    ppt_to_pdf: { label: 'PowerPoint (PPTX/ODP/PPT) → PDF', inExts: ['pptx', 'odp', 'ppt'], outExt: 'pdf' },
+    pdf_to_excel: { label: 'PDF → Excel (XLSX natif Rust)', inExts: ['pdf'], outExt: 'xlsx' },
+    pdf_to_ppt: { label: 'PDF → PowerPoint (PPTX natif Rust)', inExts: ['pdf'], outExt: 'pptx' },
+    pdf_to_epub: { label: 'PDF → EPUB (Ebook natif Rust)', inExts: ['pdf'], outExt: 'epub' },
+    pdf_to_rtf: { label: 'PDF → RTF (Natif Rust)', inExts: ['pdf'], outExt: 'rtf' },
+    pdf_to_json: { label: 'PDF → JSON structuré (Natif Rust)', inExts: ['pdf'], outExt: 'json' },
+    pdf_to_html: { label: 'PDF → HTML (Natif Rust)', inExts: ['pdf'], outExt: 'html' },
+    pdf_to_md: { label: 'PDF → Markdown (Natif Rust)', inExts: ['pdf'], outExt: 'md' },
+    pdf_to_txt: { label: 'PDF → Texte brut (Natif Rust)', inExts: ['pdf'], outExt: 'txt' },
     pdf_to_pdfa: { label: 'PDF → PDF/A-2b (Ghostscript)', inExts: ['pdf'], outExt: 'pdf' },
   };
 
@@ -54,17 +64,27 @@
       case 'office.csv':
         return ['csv_to_pdf', 'pdf_to_csv'];
       case 'office.markdown':
-        return ['md_to_pdf'];
+        return ['md_to_pdf', 'html_to_pdf', 'rtf_to_pdf', 'epub_to_pdf', 'json_to_pdf'];
       case 'office.pdfa':
         return ['pdf_to_pdfa'];
       case 'office.suite':
         return [
           'pdf_to_word',
+          'pdf_to_excel',
+          'pdf_to_ppt',
+          'pdf_to_epub',
+          'pdf_to_rtf',
+          'pdf_to_json',
+          'pdf_to_html',
+          'pdf_to_md',
+          'pdf_to_txt',
           'word_to_pdf',
           'excel_to_pdf',
           'ppt_to_pdf',
-          'pdf_to_excel',
-          'pdf_to_ppt',
+          'html_to_pdf',
+          'epub_to_pdf',
+          'rtf_to_pdf',
+          'json_to_pdf',
         ];
       default:
         return Object.keys(conversionMeta);
@@ -169,8 +189,8 @@
       <div class="panel info-banner">
         <AlertTriangle size={16} />
         <div>
-          <strong>LibreOffice non détecté</strong> — Les conversions <code>PDF → Word</code> restent actives via le moteur natif Rust ;
-          Word/Excel/PowerPoint → PDF nécessitent LibreOffice (<code>soffice</code>).
+          <strong>Mode 100% Natif Rust actif sans LibreOffice</strong> — PDF ↔ Word/Excel/PowerPoint/EPUB/RTF/HTML/JSON/CSV/MD fonctionnent nativement ;
+          seuls les anciens formats binaires (<code>.doc</code>, <code>.xls</code>, <code>.ppt</code>) utilisent <code>soffice</code>.
         </div>
       </div>
     {/if}

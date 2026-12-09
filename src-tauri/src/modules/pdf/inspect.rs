@@ -110,7 +110,7 @@ pub fn update_metadata(
     save_pdf(&mut doc, output_path)
 }
 
-/// Extracts text from PDF pages into `.txt`, `.md`, or `.html`.
+/// Extracts text from PDF pages into `.txt`, `.md`, `.html`, `.json`, `.rtf`, or `.csv`.
 pub fn export_pdf_text(
     input: &Path,
     output_path: &Path,
@@ -132,7 +132,7 @@ pub fn export_pdf_text(
         .and_then(|s| s.to_str())
         .unwrap_or("Document");
 
-    let rendered = match format {
+    let rendered = match format.to_ascii_lowercase().as_str() {
         "md" | "markdown" => {
             let mut buf = format!("# {stem}\n\n");
             for (p, txt) in &page_texts {
@@ -153,6 +153,58 @@ pub fn export_pdf_text(
                 ));
             }
             buf.push_str("</body>\n</html>\n");
+            buf
+        }
+        "json" => {
+            let pages_json: Vec<serde_json::Value> = page_texts
+                .iter()
+                .map(|(p, txt)| {
+                    let lines: Vec<&str> = txt
+                        .lines()
+                        .map(|l| l.trim())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    serde_json::json!({
+                        "page": p,
+                        "text": txt,
+                        "lines": lines,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "document": stem,
+                "totalPages": total,
+                "exportedPages": page_texts.len(),
+                "pages": pages_json,
+            });
+            serde_json::to_string_pretty(&payload)
+                .map_err(|e| AppError::Processing(e.to_string()))?
+        }
+        "rtf" => {
+            let mut buf = String::from("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}\\fs22\n");
+            for (idx, (p, txt)) in page_texts.iter().enumerate() {
+                if idx > 0 {
+                    buf.push_str("\\page\n");
+                }
+                buf.push_str(&format!("{{\\b Page {p}}}\\par\n"));
+                for line in txt.lines() {
+                    buf.push_str(&rtf_escape(line));
+                    buf.push_str("\\par\n");
+                }
+            }
+            buf.push('}');
+            buf
+        }
+        "csv" => {
+            let mut buf = String::from("Page,Ligne,Contenu\n");
+            for (p, txt) in &page_texts {
+                for (i, line) in txt.lines().enumerate() {
+                    let clean = line.trim().replace('"', "\"\"");
+                    if !clean.is_empty() {
+                        buf.push_str(&format!("{p},{},\"{clean}\"\n", i + 1));
+                    }
+                }
+            }
             buf
         }
         _ => {
@@ -243,4 +295,26 @@ fn html_escape(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+fn rtf_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\t' => out.push_str("\\tab "),
+            c if c.is_ascii() => out.push(c),
+            c => {
+                let code = c as u32;
+                if let Ok(i) = i16::try_from(code) {
+                    out.push_str(&format!("\\u{i}?"));
+                } else {
+                    out.push('?');
+                }
+            }
+        }
+    }
+    out
 }

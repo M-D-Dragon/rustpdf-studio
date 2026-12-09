@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag de release (ex: v0.8.3)'
+        description: 'Tag de release (ex: v0.9.0)'
         required: true
-        default: 'v0.8.3'
+        default: 'v0.9.0'
         type: string
 
 permissions:

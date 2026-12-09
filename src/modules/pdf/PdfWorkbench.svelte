@@ -162,7 +162,7 @@
           'pdf.security',
           'pdf.redact',
           'pdf.sign',
-        ].includes(tool.id)
+        ].includes(tool.id) || (tool.id === 'pdf.from_images' && files.length === 1)
       : false
   );
 
@@ -383,9 +383,10 @@
           break;
         }
         case 'pdf.from_images': {
-          const out = await pickOutputFile('images.pdf', 'pdf');
-          if (!out) break;
-          const r = await api.imagesToPdf(files, out, pageMode, marginPt);
+          const useReplace = replaceOriginal && canReplaceInPlace;
+          const out = useReplace ? null : await pickOutputFile('images.pdf', 'pdf');
+          if (!useReplace && !out) break;
+          const r = await api.imagesToPdf(files, out, pageMode, marginPt, useReplace);
           lastOutputPath = r.outputPath;
           resultText = `PDF de ${r.pageCount} page(s) créé → ${r.outputPath}`;
           break;
@@ -402,12 +403,19 @@
           break;
         }
         case 'pdf.export_text': {
-          const ext = textExportFormat === 'html' ? 'html' : textExportFormat === 'md' ? 'md' : 'txt';
+          const extMap: Record<string, string> = {
+            html: 'html',
+            md: 'md',
+            json: 'json',
+            rtf: 'rtf',
+            csv: 'csv',
+          };
+          const ext = extMap[textExportFormat] ?? 'txt';
           const out = await pickOutputFile(`extraction.${ext}`, ext);
           if (!out) break;
           const res = await api.pdfExportText(files[0], out, textExportFormat, pageSpec);
           lastOutputPath = res.outputPath;
-          resultText = `Texte exporté (${res.outputBytes} octets) → ${res.outputPath}`;
+          resultText = `Export ${ext.toUpperCase()} (${res.outputBytes} octets) → ${res.outputPath}`;
           previewText = res.preview;
           break;
         }
@@ -551,7 +559,7 @@
       <FilePickerList
         bind:files
         multiple={tool.id === 'pdf.merge' || tool.id === 'pdf.from_images' || tool.id === 'pdf.compare'}
-        extensions={tool.id === 'pdf.from_images' ? ['png', 'jpg', 'jpeg', 'webp', 'bmp'] : ['pdf']}
+        extensions={tool.id === 'pdf.from_images' ? ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'] : ['pdf']}
         label={tool.id === 'pdf.from_images'
           ? 'Sélectionner des images'
           : tool.id === 'pdf.compare'
@@ -671,8 +679,11 @@
             <span>Format de sortie</span>
             <select class="select" bind:value={imgFormat}>
               <option value="png">PNG (sans perte)</option>
-              <option value="jpg">JPEG</option>
+              <option value="jpg">JPEG (.jpg)</option>
               <option value="webp">WebP</option>
+              <option value="tiff">TIFF (.tiff)</option>
+              <option value="bmp">BMP (.bmp)</option>
+              <option value="svg">SVG (.svg)</option>
             </select>
           </label>
           <label class="field">
@@ -718,6 +729,9 @@
               <option value="md">Markdown (.md)</option>
               <option value="txt">Texte brut (.txt)</option>
               <option value="html">HTML (.html)</option>
+              <option value="json">JSON structuré (.json)</option>
+              <option value="rtf">RTF Rich Text (.rtf)</option>
+              <option value="csv">CSV tabulaire (.csv)</option>
             </select>
           </label>
           <label class="field">

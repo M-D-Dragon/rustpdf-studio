@@ -405,6 +405,24 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         // ---- PDF (cartes dédiées) ----
         desc(DescSpec {
+            id: "pdf.convert",
+            name: "Convertisseur Universel PDF (Tout ↔ PDF)",
+            description:
+                "Toutes les conversions : PDF ↔ JPEG, PNG, WebP, TIFF, BMP, SVG, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), HTML, EPUB, RTF, JSON, Markdown, CSV et PDF/A.",
+            category: Pdf,
+            icon: "ArrowLeftRight",
+            dependencies: &["hayro + lopdf + OOXML (100% natif Rust)"],
+            backend_commands: &[
+                "pdf_to_images",
+                "images_to_pdf",
+                "pdf_export_text",
+                "office_convert",
+            ],
+            availability: Ready,
+            availability_note: None,
+            featured: true,
+        }),
+        desc(DescSpec {
             id: "pdf.merge",
             name: "Fusionner PDF",
             description: "Assemblez plusieurs PDF dans l'ordre exact de votre choix.",
@@ -454,8 +472,8 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         desc(DescSpec {
             id: "pdf.to_images",
-            name: "PDF vers Images",
-            description: "Rendez chaque page en PNG, JPEG ou WebP haute résolution.",
+            name: "PDF vers Images & SVG",
+            description: "Rendez chaque page en PNG, JPEG, WebP, TIFF, BMP ou SVG haute résolution.",
             category: Pdf,
             icon: "ImageDown",
             dependencies: &["hayro (natif Rust)", "image"],
@@ -466,8 +484,8 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         desc(DescSpec {
             id: "pdf.from_images",
-            name: "Images vers PDF",
-            description: "Composez un document PDF propre à partir d'une série d'images.",
+            name: "JPEG / PNG / WebP / TIFF → PDF",
+            description: "Composez un document PDF propre à partir d'images JPEG, PNG, WebP, TIFF ou BMP.",
             category: Pdf,
             icon: "FilePlus2",
             dependencies: &["lopdf (natif Rust)", "image"],
@@ -538,8 +556,8 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         desc(DescSpec {
             id: "pdf.export_text",
-            name: "PDF vers Texte / MD / HTML",
-            description: "Extrayez le texte d'un PDF au format TXT, Markdown ou HTML.",
+            name: "PDF vers Texte / MD / HTML / JSON / RTF",
+            description: "Extrayez le texte d'un PDF en TXT, Markdown, HTML, JSON, RTF ou CSV.",
             category: Pdf,
             icon: "FileCode2",
             dependencies: &["lopdf (natif Rust)"],
@@ -675,8 +693,8 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         desc(DescSpec {
             id: "office.markdown",
-            name: "Markdown / Texte → PDF",
-            description: "Transformez vos notes Markdown (.md) ou texte (.txt) en PDF mis en page.",
+            name: "Markdown / HTML / EPUB / RTF / JSON → PDF",
+            description: "Transformez notes Markdown, pages HTML, livres EPUB, RTF ou JSON en PDF paginé A4.",
             category: Office,
             icon: "FileText",
             dependencies: &["Moteur natif Rust"],
@@ -687,12 +705,12 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         desc(DescSpec {
             id: "office.suite",
-            name: "Word, Excel & PowerPoint ↔ PDF",
+            name: "Word, Excel, PPTX, EPUB & HTML ↔ PDF",
             description:
-                "Conversion Word/Excel/PPT ↔ PDF en mode modifiable, visuel, OCR ou LibreOffice.",
+                "Conversion bidirectionnelle Word/Excel/PPTX/EPUB/HTML/RTF/JSON ↔ PDF en 100% natif Rust ou LibreOffice.",
             category: Office,
             icon: "FileSpreadsheet",
-            dependencies: &["Natif Rust / LibreOffice"],
+            dependencies: &["Natif Rust / LibreOffice optionnel"],
             backend_commands: &["office_convert", "office_get_status"],
             availability: Ready,
             availability_note: None,

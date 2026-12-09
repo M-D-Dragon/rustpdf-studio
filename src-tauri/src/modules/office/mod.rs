@@ -1,3 +1,6 @@
+pub mod formats;
+pub use formats::*;
+
 use crate::config::{resolve_binary, AppSettings};
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
@@ -196,10 +199,15 @@ pub fn markdown_to_pdf_native(
     )
 }
 
-fn push_wrapped_lines(out: &mut Vec<(f32, String)>, text: &str, max_chars: usize, size: f32) {
+pub(crate) fn push_wrapped_lines(
+    out: &mut Vec<(f32, String)>,
+    text: &str,
+    max_chars: usize,
+    size: f32,
+) {
     let mut cur = String::new();
     for word in text.split_whitespace() {
-        if cur.len() + word.len() + 1 > max_chars && !cur.is_empty() {
+        if cur.chars().count() + word.chars().count() + 1 > max_chars && !cur.is_empty() {
             out.push((size, cur.clone()));
             cur.clear();
         }
@@ -213,7 +221,32 @@ fn push_wrapped_lines(out: &mut Vec<(f32, String)>, text: &str, max_chars: usize
     }
 }
 
-fn render_styled_lines_pdf(
+/// Converts UTF-8 text to a WinAnsi-escaped PDF literal payload (`é` -> `\351`, `€` -> `\200`, etc.).
+fn encode_winansi_pdf_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        let code: u8 = match ch {
+            '€' => 0x80,
+            '’' | '‘' => b'\'',
+            '“' | '”' => b'"',
+            '–' | '—' => b'-',
+            '•' => 0x95,
+            '\u{00A0}' => b' ',
+            c if (c as u32) <= 0xFF => c as u8,
+            _ => b'?',
+        };
+        match code {
+            b'\\' => out.push_str("\\\\"),
+            b'(' => out.push_str("\\("),
+            b')' => out.push_str("\\)"),
+            0x20..=0x7E => out.push(code as char),
+            b => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out
+}
+
+pub(crate) fn render_styled_lines_pdf(
     lines_styled: &[(f32, String)],
     output_path: &Path,
     engine_used: &str,
@@ -256,10 +289,7 @@ fn render_styled_lines_pdf(
             y = page_h - margin;
         }
         if !text.is_empty() {
-            let esc = text
-                .replace('\\', "\\\\")
-                .replace('(', "\\(")
-                .replace(')', "\\)");
+            let esc = encode_winansi_pdf_literal(text);
             ops.push_str(&format!(
                 "BT /F1 {size:.1} Tf 0.1 0.12 0.16 rg {margin:.1} {y:.1} Td ({esc}) Tj ET\n"
             ));
@@ -772,5 +802,62 @@ mod tests {
         assert!(z2
             .file_names()
             .any(|n| matches!(n, Ok(ref s) if s == "word/media/page_1.png")));
+
+        // Roundtrip universal native conversions: XLSX, PPTX, EPUB, RTF, HTML, JSON
+        let xlsx_out = ws.child("out.xlsx");
+        let xr = pdf_to_xlsx_native(&md_pdf, &xlsx_out).unwrap();
+        assert!(xr.output_bytes > 200);
+        let x2p = ws.child("from_xlsx.pdf");
+        assert!(
+            spreadsheet_to_pdf_native(&xlsx_out, &x2p)
+                .unwrap()
+                .output_bytes
+                > 0
+        );
+
+        let pptx_out = ws.child("out.pptx");
+        let pr = pdf_to_pptx_native(&md_pdf, &pptx_out, &vis_settings).unwrap();
+        assert!(pr.output_bytes > 500);
+        let p2p = ws.child("from_pptx.pdf");
+        assert!(
+            presentation_to_pdf_native(&pptx_out, &p2p)
+                .unwrap()
+                .output_bytes
+                > 0
+        );
+
+        let epub_out = ws.child("out.epub");
+        assert!(pdf_to_epub_native(&md_pdf, &epub_out).unwrap().output_bytes > 200);
+        let e2p = ws.child("from_epub.pdf");
+        assert!(epub_to_pdf_native(&epub_out, &e2p).unwrap().output_bytes > 0);
+
+        let rtf_out = ws.child("out.rtf");
+        assert!(
+            pdf_to_structured_text_native(&md_pdf, &rtf_out, "rtf")
+                .unwrap()
+                .output_bytes
+                > 20
+        );
+        let r2p = ws.child("from_rtf.pdf");
+        assert!(rtf_to_pdf_native(&rtf_out, &r2p).unwrap().output_bytes > 0);
+
+        let html_in = ws.child("page.html");
+        std::fs::write(
+            &html_in,
+            "<html><body><h1>Titre HTML</h1><p>Contenu accentué &amp; test.</p></body></html>",
+        )
+        .unwrap();
+        let h2p = ws.child("from_html.pdf");
+        assert!(html_to_pdf_native(&html_in, &h2p).unwrap().output_bytes > 0);
+
+        let json_out = ws.child("out.json");
+        assert!(
+            pdf_to_structured_text_native(&md_pdf, &json_out, "json")
+                .unwrap()
+                .output_bytes
+                > 20
+        );
+        let j2p = ws.child("from_json.pdf");
+        assert!(json_to_pdf_native(&json_out, &j2p).unwrap().output_bytes > 0);
     }
 }

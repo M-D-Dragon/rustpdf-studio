@@ -833,10 +833,18 @@ export const api = {
     invoke<PdfPreviewPage>('pdf_preview_page', { input, pageNum, dpi }),
   imagesToPdf: (
     inputs: string[],
-    outputPath: string,
+    outputPath: string | null,
     pageMode: string,
-    marginPt: number
-  ) => invoke<PdfFileResult>('images_to_pdf', { inputs, outputPath, pageMode, marginPt }),
+    marginPt: number,
+    replaceOriginal = false
+  ) =>
+    invoke<PdfFileResult>('images_to_pdf', {
+      inputs,
+      outputPath,
+      replaceOriginal,
+      pageMode,
+      marginPt,
+    }),
 
   // Phase 3: Image commands
   imageEstimate: (

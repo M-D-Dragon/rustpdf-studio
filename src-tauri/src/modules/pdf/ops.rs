@@ -907,6 +907,9 @@ pub fn estimate_pdf(
             let per_page = match format {
                 "jpg" | "jpeg" => (raw_px / 14).max(35_000),
                 "webp" => (raw_px / 18).max(25_000),
+                "bmp" => raw_px.max(100_000),
+                "tiff" | "tif" => (raw_px / 2).max(80_000),
+                "svg" => (raw_px / 3).max(80_000),
                 _ => (raw_px / 4).max(70_000),
             };
             let est = per_page.saturating_mul(total_pages.max(1) as u64);

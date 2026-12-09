@@ -123,6 +123,17 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.9.0 — Convertisseur Universel PDF Bidirectionnel (Tout ↔ PDF, 100 % Natif Rust) *(Accompli)*
+- **Nouvel atelier unifié « Convertisseur Universel PDF (`pdf.convert`) »** : point d’entrée complet regroupant **17 cibles `PDF → Formats`** et **13 sources `Formats → PDF`** avec sélection visuelle par catégories, aperçu PDF en direct, choix DPI / format de page / moteur et remplacement direct optionnel.
+- **Images & Vecteur (`hayro` + `image` + `lopdf`)** :
+  - `PDF → JPEG, PNG, WebP, TIFF, BMP, SVG` à DPI configurables (96 à 300 DPI).
+  - `JPEG, PNG, WebP, TIFF, BMP → PDF` avec transcodage sécurisé automatique vers XObject PDF.
+- **Bureautique, Web, Ebook & Données 100 % natifs Rust (zéro LibreOffice requis)** :
+  - `PDF → Excel (.xlsx)` avec détection intelligente des colonnes, `PDF → PowerPoint (.pptx)` 16:9 haute fidélité page par page, `PDF → Word (.docx)` (texte / visuel / OCR), `PDF → EPUB (.epub)`, `PDF → HTML / Markdown / TXT / JSON / RTF / CSV` et `PDF → PDF/A-2b`.
+  - `Word (.docx/.doc/.odt)`, `Excel (.xlsx/.ods/.xls)`, `PowerPoint (.pptx/.odp/.ppt)`, `HTML (.html/.htm)`, `EPUB (.epub)`, `RTF (.rtf)`, `JSON/XML/Log`, `Markdown/TXT` et `CSV → PDF` avec encodage WinAnsi fidèle des accents français.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

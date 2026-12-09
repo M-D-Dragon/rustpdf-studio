@@ -397,6 +397,40 @@ mod tests {
         assert_eq!(imgs.len(), 1);
         assert!(Path::new(&imgs[0]).exists());
 
+        // 6b. Expanded image & vector formats (JPEG, WebP, TIFF, BMP, SVG) + JSON/RTF exports
+        for fmt in ["jpg", "webp", "tiff", "bmp", "svg"] {
+            let exported =
+                pdf_to_images(&merged, &img_dir, fmt, 72.0, "1", &cancel, |_, _| {}).unwrap();
+            assert_eq!(exported.len(), 1);
+            assert!(Path::new(&exported[0]).exists());
+        }
+        let svg_content = std::fs::read_to_string(img_dir.join("merged_p001.svg")).unwrap();
+        assert!(svg_content.contains("<svg") && svg_content.contains("data:image/png;base64,"));
+
+        let webp_pdf = ws.child("from_multi_fmt.pdf");
+        let (_, multi_pages) = images_to_pdf(
+            &[
+                img_dir.join("merged_p001.jpg"),
+                img_dir.join("merged_p001.webp"),
+                img_dir.join("merged_p001.tiff"),
+                img_dir.join("merged_p001.bmp"),
+            ],
+            &webp_pdf,
+            "a4",
+            12.0,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(multi_pages, 4);
+
+        let json_out = ws.child("out.json");
+        let (_, json_pv) = export_pdf_text(&merged, &json_out, "json", "all").unwrap();
+        assert!(json_pv.contains("\"pages\""));
+        let rtf_out = ws.child("out.rtf");
+        let (_, rtf_pv) = export_pdf_text(&merged, &rtf_out, "rtf", "all").unwrap();
+        assert!(rtf_pv.starts_with("{\\rtf1"));
+
         let from_img_pdf = ws.child("from_img.pdf");
         let (_, img_pages) = images_to_pdf(
             &[PathBuf::from(&imgs[0])],

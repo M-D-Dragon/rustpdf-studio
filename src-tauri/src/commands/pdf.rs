@@ -1008,7 +1008,8 @@ pub async fn pdf_preview_page(
 #[tauri::command]
 pub async fn images_to_pdf(
     inputs: Vec<String>,
-    output_path: String,
+    output_path: Option<String>,
+    replace_original: Option<bool>,
     page_mode: String,
     margin_pt: f32,
     app: AppHandle,
@@ -1021,16 +1022,37 @@ pub async fn images_to_pdf(
         PathValidator::check_extension(&p, &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"])?;
         validated.push(p);
     }
-    let out = PathValidator::validate_output_path(&output_path)?;
+    if validated.is_empty() {
+        return Err(crate::errors::AppError::Validation(
+            "aucune image sélectionnée".into(),
+        ));
+    }
 
-    let (job, token) = state.jobs.register_job("pdf.from_images", "Images â†’ PDF");
+    let replace = replace_original.unwrap_or(false) && validated.len() == 1;
+    let first_in = validated[0].clone();
+    let final_out = if replace {
+        crate::storage::sibling_output_path(&first_in, "pdf")?
+    } else {
+        let raw = output_path.as_deref().ok_or_else(|| {
+            crate::errors::AppError::Validation("chemin de sortie manquant".into())
+        })?;
+        PathValidator::validate_output_path(raw)?
+    };
+    let ws = crate::storage::TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "img2pdf")?;
+    let work_out = if replace {
+        ws.child("output.pdf")
+    } else {
+        final_out.clone()
+    };
+
+    let (job, token) = state.jobs.register_job("pdf.from_images", "Images -> PDF");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
 
     let app_clone = app.clone();
     let job_id = job.id.clone();
     let jobs_ref = jobs.clone();
-    let out_clone = out.clone();
+    let out_clone = work_out.clone();
 
     let res = tokio::task::spawn_blocking(move || {
         convert::images_to_pdf(
@@ -1057,24 +1079,29 @@ pub async fn images_to_pdf(
     .await
     .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?;
 
-    let out_str = out.to_string_lossy().to_string();
+    let out_str = crate::storage::clean_display_path(&final_out);
     match res {
         Ok((bytes, page_count)) => {
+            let final_bytes = if replace {
+                commit_output_replacing(&work_out, &first_in, &final_out, true)?
+            } else {
+                bytes
+            };
             jobs.update_progress(
                 Some(&app),
                 &job.id,
                 JobUpdate {
                     status: JobStatus::Completed,
                     progress: 100,
-                    message: format!("{page_count} page(s) crÃ©Ã©es"),
+                    message: format!("{page_count} page(s) creee(s)"),
                     output_path: Some(out_str.clone()),
                     error_message: None,
                 },
             );
-            record_output(&state, "pdf.from_images", &out_str, bytes);
+            record_output(&state, "pdf.from_images", &out_str, final_bytes);
             Ok(PdfFileResult {
                 output_path: out_str,
-                output_bytes: bytes,
+                output_bytes: final_bytes,
                 page_count,
             })
         }
@@ -1085,7 +1112,7 @@ pub async fn images_to_pdf(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Echec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },

@@ -49,9 +49,9 @@ rustpdf-studio/
 ## Moteurs & Dépendances
 
 ### Intégrés nativement en Rust (0 moteur externe requis)
-- **PDF** : `lopdf` + `hayro` + `image` + `flate2` + `sha2` (fusion, division, extraction, réorganisation/rotation/rognage sur vignettes, compression, filigrane/numéros/tampons, chiffrement AES-128, censure physique, signature manuscrite SHA-256, métadonnées, export texte/Markdown/HTML/images, Images → PDF, **comparaison texte + visuelle de 2 PDF**).
+- **PDF** : `lopdf` + `hayro` + `image` + `flate2` + `sha2` (**Convertisseur Universel Tout ↔ PDF** : `PDF ↔ JPEG/PNG/WebP/TIFF/BMP/SVG`, `PDF ↔ DOCX/XLSX/PPTX/EPUB/HTML/RTF/JSON/Markdown/CSV/TXT`, fusion, division, extraction, réorganisation/rotation/rognage sur vignettes, compression avancée d'images, filigrane/numéros/tampons, chiffrement AES-128, censure physique, signature manuscrite SHA-256, métadonnées, **comparaison texte + visuelle de 2 PDF**).
 - **Images** : `image` (compression, conversion PNG/JPEG/WebP/BMP/TIFF, redimensionnement Lanczos3, recadrage, rotation/miroir, filtres, luminosité/contraste/saturation/netteté, collages en grille, détourage chromatique BFS local).
-- **Office natif** : `CSV ↔ PDF`, `Markdown/TXT → PDF`, `DOCX → PDF` (extraction OOXML native) et `PDF → DOCX` (texte éditable ou fidélité visuelle).
+- **Office natif** : `CSV ↔ PDF`, `Markdown/TXT/HTML/EPUB/RTF/JSON ↔ PDF`, `DOCX ↔ PDF`, `XLSX/ODS ↔ PDF` et `PPTX/ODP ↔ PDF` 100 % natifs Rust (sans LibreOffice).
 - **Traitement par lots (14 modes)** : compression/optimisation vidéo GPU, suppression audio, amélioration vidéo, audio normalisé EBU R128, PDF (compression, filigrane, chiffrement AES-128, export texte), Images (conversion, redim/rotation, filtres, détourage) et Office → PDF.
 - **Stockage & Dézippeur Économe SSD (`storage.zip_extract`)** : extraction de fichiers `.zip` volumineux par troncature progressive sur disque (libère l’espace au fur et à mesure, pic proche de la taille extraite seule) + suppression automatique finale de l’archive.
 - **Comparateur Avant / Après & Bilan de Poids** : curseur interactif avant/après sur Images et extraits Vidéo, et affichage direct du delta de poids (`50.0 Mo → 20.0 Mo | -30.0 Mo`).

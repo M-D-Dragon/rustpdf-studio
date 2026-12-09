@@ -148,6 +148,15 @@ export const toolGuides: Record<string, ToolGuide> = {
   },
 
   // PDF
+  'pdf.convert': {
+    what: 'Point d’entrée universel regroupant toutes les conversions bidirectionnelles PDF ↔ Images (JPEG, PNG, WebP, TIFF, BMP, SVG), Bureautique (Word, Excel, PowerPoint, CSV), Web/Ebook (HTML, EPUB, RTF, JSON, Markdown, TXT) et Archivage (PDF/A).',
+    steps: [
+      'Choisissez le sens : « PDF → Autres formats » ou « Autres formats → PDF ».',
+      'Sélectionnez la tuile du format voulu puis déposez votre fichier.',
+      'Ajustez DPI / mise en page A4 / moteur et cliquez sur Convertir.',
+    ],
+    tips: ['La quasi-totalité des formats fonctionnent 100% en natif Rust sans LibreOffice ni Ghostscript.'],
+  },
   'pdf.merge': {
     what: 'Assemble plusieurs fichiers PDF en un seul document dans l’ordre exact affiché dans la liste.',
     steps: [
@@ -181,20 +190,20 @@ export const toolGuides: Record<string, ToolGuide> = {
     tips: ['Aucun contenu visuel n’est dégradé.'],
   },
   'pdf.to_images': {
-    what: 'Convertit chaque page d’un PDF en image PNG, JPEG ou WebP haute netteté.',
+    what: 'Convertit chaque page d’un PDF en image PNG, JPEG, WebP, TIFF, BMP ou SVG haute netteté.',
     steps: [
-      'Choisissez le PDF, le format image et les DPI (150 écran, 300 impression).',
+      'Choisissez le PDF, le format cible et les DPI (150 écran, 300 impression).',
       'Sélectionnez le dossier de destination.',
     ],
     tips: ['Rendu natif Rust sans logiciel externe.'],
   },
   'pdf.from_images': {
-    what: 'Assemble plusieurs images/scans en un seul PDF mis en page.',
+    what: 'Assemble une ou plusieurs images (JPEG, PNG, WebP, TIFF, BMP) en un document PDF mis en page.',
     steps: [
       'Ajoutez vos images dans l’ordre voulu.',
       'Choisissez A4, US Letter ou ajusté à l’image.',
     ],
-    tips: ['Parfait pour regrouper des photos de documents.'],
+    tips: ['Parfait pour regrouper des photos, JPEG ou scans TIFF en un PDF propre.'],
   },
   'pdf.watermark': {
     what: 'Ajoute des numéros de page, un texte filigrane en diagonale ou un tampon image.',
@@ -237,7 +246,7 @@ export const toolGuides: Record<string, ToolGuide> = {
     tips: ['Utile pour anonymiser un document avant partage.'],
   },
   'pdf.export_text': {
-    what: 'Extrait le texte d’un PDF vers TXT, Markdown (.md) ou HTML structuré.',
+    what: 'Extrait le texte d’un PDF vers TXT, Markdown (.md), HTML, JSON, RTF ou CSV.',
     steps: [
       'Sélectionnez le PDF, le format de sortie et les pages.',
       'Cliquez sur Exporter le texte.',
@@ -326,17 +335,17 @@ export const toolGuides: Record<string, ToolGuide> = {
     tips: ['100% natif Rust, sans LibreOffice requis.'],
   },
   'office.markdown': {
-    what: 'Convertit des fichiers Markdown (.md) ou texte (.txt) en document PDF structuré.',
-    steps: ['Sélectionnez votre fichier .md ou .txt et lancez la conversion.'],
-    tips: ['Gère titres, listes et blocs techniques nativement en Rust.'],
+    what: 'Convertit des fichiers Markdown (.md), HTML (.html), EPUB (.epub), RTF (.rtf), JSON ou texte (.txt) en document PDF structuré.',
+    steps: ['Sélectionnez votre format source, déposez le fichier et lancez la conversion.'],
+    tips: ['100% natif Rust — titres, encodage français et pagination A4 automatiques.'],
   },
   'office.suite': {
-    what: 'Convertit Word, Excel et PowerPoint ↔ PDF en choisissant le moteur (Modifiable Rust, Visuel, OCR ou LibreOffice).',
+    what: 'Convertit Word, Excel, PowerPoint, EPUB, HTML, RTF et JSON ↔ PDF en choisissant le moteur (Natif Rust, Visuel, OCR ou LibreOffice).',
     steps: [
       'Sélectionnez le sens de conversion et le moteur souhaité.',
       'Importez le fichier puis validez.',
     ],
-    tips: ['PDF → Word fonctionne même sans LibreOffice grâce au moteur OOXML natif Rust.'],
+    tips: ['PDF ↔ Word (DOCX), Excel (XLSX/ODS), PowerPoint (PPTX/ODP), EPUB, HTML et RTF fonctionnent sans LibreOffice.'],
   },
   'office.pdfa': {
     what: 'Normalise un PDF standard vers le format d’archivage long terme PDF/A-2b.',

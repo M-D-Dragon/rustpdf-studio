@@ -6,6 +6,7 @@ export type LazyViewLoader = () => Promise<{ default: Component<any> }>;
  * Lazy module view registry: views are code-split and imported only when the user opens a tool.
  */
 const pdfLoader: LazyViewLoader = () => import('$lib/modules/pdf/PdfWorkbench.svelte');
+const pdfConvertLoader: LazyViewLoader = () => import('$lib/modules/pdf/PdfConverterWorkbench.svelte');
 const imageLoader: LazyViewLoader = () => import('$lib/modules/image/ImageWorkbench.svelte');
 const mediaLoader: LazyViewLoader = () => import('$lib/modules/media/MediaWorkbench.svelte');
 const officeLoader: LazyViewLoader = () => import('$lib/modules/office/OfficeWorkbench.svelte');
@@ -13,6 +14,7 @@ const archiveLoader: LazyViewLoader = () => import('$lib/modules/archive/Archive
 
 const toolViewLoaders: Record<string, LazyViewLoader> = {
   // PDF separated workbenches
+  'pdf.convert': pdfConvertLoader,
   'pdf.merge': pdfLoader,
   'pdf.split': pdfLoader,
   'pdf.organize': pdfLoader,

@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    ArrowLeftRight,
     AudioLines,
     Clapperboard,
     Combine,
@@ -32,6 +33,7 @@
   let { name, size = 18 }: { name: string; size?: number } = $props();
 
   const iconMap: Record<string, any> = {
+    ArrowLeftRight,
     Combine,
     Scissors,
     Layers,
