@@ -5,6 +5,8 @@ use super::{
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
 use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage};
 use lopdf::content::Content;
@@ -14,7 +16,7 @@ use lopdf::{dictionary, Document, Object, ObjectId, StringFormat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,6 +29,8 @@ pub struct CompressReport {
     pub saved_percent: f64,
     pub pruned_objects: usize,
     pub optimized_images: usize,
+    pub deduped_objects: usize,
+    pub monochrome_converted: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -451,12 +455,325 @@ fn resolve_image_channels(
     }
 }
 
-fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
-    let (max_dim, jpeg_quality): (u32, u8) = match level.to_ascii_lowercase().as_str() {
-        "light" => (2200, 82),
-        "strong" => (1050, 45),
-        _ => (1500, 64),
-    };
+fn obj_as_f32(o: &Object) -> Option<f32> {
+    match o {
+        Object::Real(r) => Some(*r),
+        Object::Integer(i) => Some(*i as f32),
+        _ => None,
+    }
+}
+
+/// Estimates the drawn box size in PDF points `[width_pt, height_pt]` per `/Image` ObjectId across all pages.
+fn measure_drawn_image_pts(doc: &Document) -> HashMap<ObjectId, (f32, f32)> {
+    let mut drawn: HashMap<ObjectId, (f32, f32)> = HashMap::new();
+    for &page_id in doc.get_pages().values() {
+        let Ok(page_dict) = doc.get_dictionary(page_id) else {
+            continue;
+        };
+        let mut name_to_id: HashMap<Vec<u8>, ObjectId> = HashMap::new();
+        if let Ok(res_obj) = page_dict.get(b"Resources") {
+            let res_dict = match res_obj {
+                Object::Reference(rid) => doc.get_dictionary(*rid).ok(),
+                Object::Dictionary(d) => Some(d),
+                _ => None,
+            };
+            if let Some(res) = res_dict {
+                if let Ok(xraw) = res.get(b"XObject") {
+                    let xdict = match xraw {
+                        Object::Reference(xid) => doc.get_dictionary(*xid).ok(),
+                        Object::Dictionary(d) => Some(d),
+                        _ => None,
+                    };
+                    if let Some(xd) = xdict {
+                        for (k, v) in xd.iter() {
+                            if let Ok(id) = v.as_reference() {
+                                name_to_id.insert(k.clone(), id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if name_to_id.is_empty() {
+            continue;
+        }
+        let raw = doc.get_page_content(page_id);
+        let Ok(content) = Content::decode(&raw) else {
+            continue;
+        };
+
+        let mut stack: Vec<[f32; 4]> = vec![[1.0, 0.0, 0.0, 1.0]];
+        for op in &content.operations {
+            match op.operator.as_str() {
+                "q" => {
+                    let top = *stack.last().unwrap_or(&[1.0, 0.0, 0.0, 1.0]);
+                    if stack.len() < 64 {
+                        stack.push(top);
+                    }
+                }
+                "Q" => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                "cm" if op.operands.len() >= 4 => {
+                    if let (Some(a), Some(b), Some(c), Some(d)) = (
+                        obj_as_f32(&op.operands[0]),
+                        obj_as_f32(&op.operands[1]),
+                        obj_as_f32(&op.operands[2]),
+                        obj_as_f32(&op.operands[3]),
+                    ) {
+                        if let Some(cur) = stack.last_mut() {
+                            let [ca, cb, cc, cd] = *cur;
+                            *cur = [
+                                a * ca + b * cc,
+                                a * cb + b * cd,
+                                c * ca + d * cc,
+                                c * cb + d * cd,
+                            ];
+                        }
+                    }
+                }
+                "Do" => {
+                    if let Some(Ok(name)) = op.operands.first().map(|o| o.as_name()) {
+                        if let Some(&id) = name_to_id.get(name) {
+                            let [a, b, c, d] = *stack.last().unwrap_or(&[595.0, 0.0, 0.0, 842.0]);
+                            let w_pt = (a * a + b * b).sqrt().max(12.0);
+                            let h_pt = (c * c + d * d).sqrt().max(12.0);
+                            drawn
+                                .entry(id)
+                                .and_modify(|e| {
+                                    e.0 = e.0.max(w_pt);
+                                    e.1 = e.1.max(h_pt);
+                                })
+                                .or_insert((w_pt, h_pt));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    drawn
+}
+
+/// Checks if every RGB pixel is actually neutral gray (`|R-G|<=3 && |G-B|<=3`).
+fn is_effectively_grayscale(img: &DynamicImage) -> bool {
+    let rgb = img.to_rgb8();
+    rgb.pixels()
+        .all(|p| (p[0] as i16 - p[1] as i16).abs() <= 3 && (p[1] as i16 - p[2] as i16).abs() <= 3)
+}
+
+/// Checks if a grayscale image contains only near-black/near-white pixels and packs it as 1-bit FlateDecode if compact.
+fn try_encode_monochrome_1bit(img: &DynamicImage) -> Option<Vec<u8>> {
+    let gray = img.to_luma8();
+    let w = gray.width() as usize;
+    let h = gray.height() as usize;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if !gray.as_raw().iter().all(|&v| v <= 26 || v >= 229) {
+        return None;
+    }
+
+    let stride = w.div_ceil(8);
+    let mut packed = vec![0u8; stride * h];
+    let raw = gray.as_raw();
+    for y in 0..h {
+        let row_in = &raw[y * w..(y + 1) * w];
+        let row_out = &mut packed[y * stride..(y + 1) * stride];
+        for (x, &px) in row_in.iter().enumerate() {
+            if px >= 128 {
+                row_out[x >> 3] |= 0x80 >> (x & 7);
+            }
+        }
+    }
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(&packed).ok()?;
+    enc.finish().ok()
+}
+
+/// Deduplicates identical `/Image` and embedded font streams using SHA-256 (inspired by PdfCraft's object merging).
+fn deduplicate_identical_streams(doc: &mut Document) -> usize {
+    let mut seen: HashMap<String, ObjectId> = HashMap::new();
+    let mut remap: HashMap<ObjectId, ObjectId> = HashMap::new();
+
+    let mut ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
+    ids.sort();
+
+    for id in ids {
+        let Some(Object::Stream(st)) = doc.objects.get(&id) else {
+            continue;
+        };
+        let is_image = st
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .is_some_and(|n| n == b"Image");
+        let is_font = st.dict.has(b"Length1")
+            || st
+                .dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                .is_some_and(|n| matches!(n, b"Type1C" | b"CIDFontType0C" | b"OpenType"));
+        if (!is_image && !is_font) || st.content.len() < 128 {
+            continue;
+        }
+        let mut h = Sha256::new();
+        h.update(if is_image { b"IMG" } else { b"FNT" });
+        h.update(
+            st.dict
+                .get(b"Width")
+                .and_then(|o| o.as_i64())
+                .unwrap_or(0)
+                .to_le_bytes(),
+        );
+        h.update(
+            st.dict
+                .get(b"Height")
+                .and_then(|o| o.as_i64())
+                .unwrap_or(0)
+                .to_le_bytes(),
+        );
+        h.update(
+            st.dict
+                .get(b"BitsPerComponent")
+                .and_then(|o| o.as_i64())
+                .unwrap_or(0)
+                .to_le_bytes(),
+        );
+        if let Ok(cs) = st.dict.get(b"ColorSpace").and_then(|o| o.as_name()) {
+            h.update(cs);
+        }
+        if let Ok(flt) = st.dict.get(b"Filter").and_then(|o| o.as_name()) {
+            h.update(flt);
+        }
+        h.update(&st.content);
+        let key = hex::encode(h.finalize());
+        if let Some(&canon) = seen.get(&key) {
+            if canon != id {
+                remap.insert(id, canon);
+            }
+        } else {
+            seen.insert(key, id);
+        }
+    }
+
+    if remap.is_empty() {
+        return 0;
+    }
+
+    fn rewrite_obj(obj: &mut Object, remap: &HashMap<ObjectId, ObjectId>) {
+        match obj {
+            Object::Reference(id) => {
+                if let Some(&canon) = remap.get(id) {
+                    *id = canon;
+                }
+            }
+            Object::Array(arr) => {
+                for item in arr {
+                    rewrite_obj(item, remap);
+                }
+            }
+            Object::Dictionary(d) => {
+                for (_, val) in d.iter_mut() {
+                    rewrite_obj(val, remap);
+                }
+            }
+            Object::Stream(s) => {
+                for (_, val) in s.dict.iter_mut() {
+                    rewrite_obj(val, remap);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for obj in doc.objects.values_mut() {
+        rewrite_obj(obj, &remap);
+    }
+    remap.len()
+}
+
+/// Drops page `/XObject` resource entries never referenced in the page's content stream (PdfCraft `unused.rs`).
+fn remove_unused_page_xobjects(doc: &mut Document) -> usize {
+    let mut removed = 0usize;
+    let page_ids: Vec<ObjectId> = doc.get_pages().values().copied().collect();
+
+    // Count references to XObject dictionaries to avoid editing shared resource dicts
+    let mut ref_counts: HashMap<ObjectId, usize> = HashMap::new();
+    for obj in doc.objects.values() {
+        if let Object::Dictionary(d) = obj {
+            for (_, v) in d.iter() {
+                if let Ok(id) = v.as_reference() {
+                    *ref_counts.entry(id).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    for pid in page_ids {
+        let content_bytes = doc.get_page_content(pid);
+        if content_bytes.is_empty() {
+            continue;
+        }
+        let Ok(pdict) = doc.get_dictionary(pid) else {
+            continue;
+        };
+        let xobj_ref = match pdict.get(b"Resources") {
+            Ok(Object::Reference(rid)) if ref_counts.get(rid).copied().unwrap_or(0) == 1 => doc
+                .get_dictionary(*rid)
+                .ok()
+                .and_then(|rd| rd.get(b"XObject").ok())
+                .and_then(|o| o.as_reference().ok())
+                .filter(|xid| ref_counts.get(xid).copied().unwrap_or(0) == 1),
+            _ => None,
+        };
+        let Some(xid) = xobj_ref else {
+            continue;
+        };
+        let dead_keys: Vec<Vec<u8>> = if let Ok(xd) = doc.get_dictionary(xid) {
+            xd.iter()
+                .filter_map(|(k, v)| {
+                    // Keep Forms conservatively unless clearly unreferenced; check name bytes in stream
+                    let _ = v;
+                    let mut needle = Vec::with_capacity(k.len() + 1);
+                    needle.push(b'/');
+                    needle.extend_from_slice(k);
+                    let used = content_bytes
+                        .windows(needle.len())
+                        .any(|w| w == needle.as_slice());
+                    (!used).then(|| k.clone())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !dead_keys.is_empty() {
+            if let Ok(xd) = doc.get_dictionary_mut(xid) {
+                for k in &dead_keys {
+                    xd.remove(k);
+                    removed += 1;
+                }
+            }
+        }
+    }
+    removed
+}
+
+fn optimize_pdf_images(doc: &mut Document, level: &str) -> (usize, usize) {
+    // Profiles aligned with PdfCraft Optimize presets (`light`, `balanced`=Standard, `strong`=Mobile, `ultra`=Max)
+    let (target_ppi, threshold_ppi, max_dim, jpeg_quality, try_mono): (f32, f32, u32, u8, bool) =
+        match level.to_ascii_lowercase().as_str() {
+            "light" => (200.0, 260.0, 2200, 82, false),
+            "strong" => (96.0, 136.0, 1050, 46, true),
+            "ultra" => (78.0, 105.0, 820, 35, true),
+            _ => (150.0, 210.0, 1450, 64, true),
+        };
+
+    let drawn_pts = measure_drawn_image_pts(doc);
 
     let mut icc_channels: HashMap<ObjectId, i64> = HashMap::new();
     for (&id, obj) in &doc.objects {
@@ -486,6 +803,8 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
         .collect();
 
     let mut optimized_count = 0usize;
+    let mut monochrome_count = 0usize;
+
     for id in candidate_ids {
         let Some(Object::Stream(st)) = doc.objects.get(&id) else {
             continue;
@@ -495,11 +814,8 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
             .get(b"ImageMask")
             .and_then(|o| o.as_bool())
             .unwrap_or(false)
+            || st.dict.has(b"Mask")
         {
-            continue;
-        }
-        // Color-key masking depends on exact pixel values; preserve verbatim.
-        if st.dict.has(b"Mask") {
             continue;
         }
         let Some(filter) = resolve_single_filter(&st.dict) else {
@@ -519,7 +835,7 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
         let Ok(h) = st.dict.get(b"Height").and_then(|o| o.as_i64()) else {
             continue;
         };
-        if w <= 0 || h <= 0 || (w < 96 && h < 96) {
+        if w <= 0 || h <= 0 || (w < 64 && h < 64) {
             continue;
         }
         let w = w as u32;
@@ -592,19 +908,74 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
         };
 
         let orig_len = st.content.len();
-        let target_img = if !has_smask && (img.width() > max_dim || img.height() > max_dim) {
-            img.resize(max_dim, max_dim, FilterType::Triangle)
+
+        // Determine smart target dimensions using PdfCraft's drawn-PPI metric when known, plus max_dim cap
+        let mut target_w = img.width();
+        let mut target_h = img.height();
+        if !has_smask {
+            if let Some(&(draw_w_pt, draw_h_pt)) = drawn_pts.get(&id) {
+                let eff_x = (img.width() as f32) / (draw_w_pt / 72.0).max(0.25);
+                let eff_y = (img.height() as f32) / (draw_h_pt / 72.0).max(0.25);
+                let eff_ppi = eff_x.min(eff_y);
+                if eff_ppi > threshold_ppi {
+                    let ratio = target_ppi / eff_ppi;
+                    target_w = ((img.width() as f32) * ratio).round().max(64.0) as u32;
+                    target_h = ((img.height() as f32) * ratio).round().max(64.0) as u32;
+                }
+            }
+            if target_w > max_dim || target_h > max_dim {
+                let s = (max_dim as f32 / target_w.max(1) as f32)
+                    .min(max_dim as f32 / target_h.max(1) as f32);
+                target_w = ((target_w as f32) * s).round().max(32.0) as u32;
+                target_h = ((target_h as f32) * s).round().max(32.0) as u32;
+            }
+        }
+
+        // Bicubic Catmull-Rom downsampling matching PdfCraft's crisp text/scan quality
+        let target_img = if target_w < img.width() || target_h < img.height() {
+            img.resize_exact(target_w, target_h, FilterType::CatmullRom)
         } else {
             img
         };
         let new_w = target_img.width();
         let new_h = target_img.height();
 
+        let effective_channels = if channels == 3 && is_effectively_grayscale(&target_img) {
+            1
+        } else {
+            channels
+        };
+
+        // Try 1-bit Flate packing on genuine black-and-white scans/signatures first
+        if try_mono && !has_smask && effective_channels == 1 {
+            if let Some(mono_flate) = try_encode_monochrome_1bit(&target_img) {
+                if mono_flate.len() + 32 < orig_len {
+                    if let Some(Object::Stream(mut_st)) = doc.objects.get_mut(&id) {
+                        mut_st
+                            .dict
+                            .set("Filter", Object::Name(b"FlateDecode".to_vec()));
+                        mut_st.dict.set("Width", new_w as i64);
+                        mut_st.dict.set("Height", new_h as i64);
+                        mut_st.dict.set("BitsPerComponent", 1_i64);
+                        mut_st
+                            .dict
+                            .set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+                        mut_st.dict.remove(b"DecodeParms");
+                        mut_st.dict.set("Length", mono_flate.len() as i64);
+                        mut_st.set_content(mono_flate);
+                        optimized_count += 1;
+                        monochrome_count += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
         let mut jpeg_buf = Vec::new();
         let encoded_ok = {
             let mut enc =
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buf, jpeg_quality);
-            if channels == 1 {
+            if effective_channels == 1 {
                 let gray = target_img.to_luma8();
                 enc.encode_image(&DynamicImage::ImageLuma8(gray)).is_ok()
             } else {
@@ -612,7 +983,7 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
                 enc.encode_image(&DynamicImage::ImageRgb8(rgb)).is_ok()
             }
         };
-        if !encoded_ok || jpeg_buf.len() + 64 >= orig_len {
+        if !encoded_ok || jpeg_buf.len() + 48 >= orig_len {
             continue;
         }
 
@@ -625,7 +996,7 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
             mut_st.dict.set("BitsPerComponent", 8_i64);
             mut_st.dict.set(
                 "ColorSpace",
-                Object::Name(if channels == 1 {
+                Object::Name(if effective_channels == 1 {
                     b"DeviceGray".to_vec()
                 } else {
                     b"DeviceRGB".to_vec()
@@ -637,7 +1008,7 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> usize {
             optimized_count += 1;
         }
     }
-    optimized_count
+    (optimized_count, monochrome_count)
 }
 
 /// Compresses PDF streams and prunes unreferenced objects (balanced preset).
@@ -652,8 +1023,9 @@ where
     compress_pdf_with_level(input, output_path, "balanced", on_progress)
 }
 
-/// Compresses PDF with configurable preset (`"light"`, `"balanced"`, `"strong"`),
-/// performing both stream/object pruning AND safe native JPEG recompression/downsampling of embedded images.
+/// Compresses PDF with configurable preset (`"light"`, `"balanced"`, `"strong"`, `"ultra"`),
+/// integrating PdfCraft-inspired optimization: effective-DPI Catmull-Rom downsampling,
+/// 1-bit monochrome Flate packing, auto-grayscale, SHA-256 stream deduplication, unused XObject pruning, and object pruning.
 pub fn compress_pdf_with_level<F>(
     input: &Path,
     output_path: &Path,
@@ -667,10 +1039,11 @@ where
     on_progress(10, "Chargement et analyse de la structure PDF...".into());
     let mut doc = load_pdf(input)?;
 
-    let strip_meta = level.eq_ignore_ascii_case("strong");
-    if strip_meta || level.eq_ignore_ascii_case("balanced") {
+    let low = level.to_ascii_lowercase();
+    let strip_meta = low == "strong" || low == "ultra";
+    if strip_meta || low == "balanced" {
         on_progress(
-            22,
+            20,
             "Nettoyage des vignettes et données auxiliaires...".into(),
         );
         if strip_meta {
@@ -679,6 +1052,9 @@ where
                     cat.remove(b"Metadata");
                     cat.remove(b"PieceInfo");
                     cat.remove(b"StructTreeRoot");
+                    if low == "ultra" {
+                        cat.remove(b"ViewerPreferences");
+                    }
                 }
             }
         }
@@ -695,29 +1071,45 @@ where
     }
 
     on_progress(
-        42,
-        "Optimisation et réencodage des images embarquées...".into(),
+        38,
+        "Optimisation images (Catmull-Rom DPI, N&B 1-bit & JPEG)...".into(),
     );
-    let optimized_images = optimize_pdf_images(&mut doc, level);
+    let (optimized_images, monochrome_converted) = optimize_pdf_images(&mut doc, &low);
 
-    on_progress(68, "Suppression des objets orphelins...".into());
+    on_progress(58, "Fusion des ressources identiques (SHA-256)...".into());
+    let deduped_objects = if low != "light" {
+        deduplicate_identical_streams(&mut doc)
+    } else {
+        0
+    };
+
+    if low == "strong" || low == "ultra" {
+        let _ = remove_unused_page_xobjects(&mut doc);
+    }
+
+    on_progress(72, "Suppression des objets orphelins...".into());
     let pruned = doc.prune_objects().len();
     doc.delete_zero_length_streams();
 
     on_progress(
-        82,
+        84,
         "Compression FlateDecode des flux texte & vecteurs...".into(),
     );
     doc.compress();
     doc.renumber_objects();
 
     on_progress(94, "Écriture du PDF optimisé...".into());
-    let compressed_bytes = save_pdf(&mut doc, output_path)?;
-    let saved_percent = if original_bytes > 0 && compressed_bytes < original_bytes {
-        ((original_bytes - compressed_bytes) as f64 / original_bytes as f64) * 100.0
-    } else {
-        0.0
-    };
+    let mut compressed_bytes = save_pdf(&mut doc, output_path)?;
+
+    // Strict no-bloat guarantee: if structural recompression grew an already tiny/hyper-optimized PDF, keep original verbatim.
+    let mut saved_percent = 0.0;
+    if compressed_bytes >= original_bytes && original_bytes > 0 {
+        std::fs::copy(input, output_path)?;
+        compressed_bytes = original_bytes;
+    } else if original_bytes > 0 {
+        saved_percent =
+            ((original_bytes - compressed_bytes) as f64 / original_bytes as f64) * 100.0;
+    }
 
     Ok(CompressReport {
         output_path: output_path.to_string_lossy().to_string(),
@@ -726,6 +1118,8 @@ where
         saved_percent: (saved_percent * 10.0).round() / 10.0,
         pruned_objects: pruned,
         optimized_images,
+        deduped_objects,
+        monochrome_converted,
     })
 }
 

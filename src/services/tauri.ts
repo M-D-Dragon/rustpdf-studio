@@ -308,6 +308,36 @@ export interface CompressReport {
   savedPercent: number;
   prunedObjects: number;
   optimizedImages?: number;
+  dedupedObjects?: number;
+  monochromeConverted?: number;
+}
+
+export interface PdfSpaceCategory {
+  id: string;
+  label: string;
+  bytes: number;
+  percent: number;
+}
+
+export interface PdfSpaceAuditReport {
+  totalBytes: number;
+  pageCount: number;
+  categories: PdfSpaceCategory[];
+}
+
+export interface FauxRedactionFinding {
+  page: number;
+  kind: string;
+  label: string;
+  detail: string;
+}
+
+export interface FauxRedactionReport {
+  pagesChecked: number;
+  totalFindings: number;
+  isClean: boolean;
+  summary: string;
+  findings: FauxRedactionFinding[];
 }
 
 export interface PdfMetadata {
@@ -733,8 +763,11 @@ export const api = {
     input: string,
     outputPath: string | null,
     replaceOriginal = false,
-    level: 'light' | 'balanced' | 'strong' = 'balanced'
+    level: 'light' | 'balanced' | 'strong' | 'ultra' = 'balanced'
   ) => invoke<CompressReport>('pdf_compress', { input, outputPath, replaceOriginal, level }),
+  pdfAuditSpace: (input: string) => invoke<PdfSpaceAuditReport>('pdf_audit_space', { input }),
+  pdfAuditRedactions: (input: string) =>
+    invoke<FauxRedactionReport>('pdf_audit_redactions', { input }),
   pdfStamp: (
     input: string,
     outputPath: string | null,

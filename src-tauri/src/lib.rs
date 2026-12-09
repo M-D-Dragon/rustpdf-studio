@@ -84,6 +84,8 @@ pub fn run() {
             commands::pdf::images_to_pdf,
             commands::pdf::pdf_estimate,
             commands::pdf::pdf_compare,
+            commands::pdf::pdf_audit_space,
+            commands::pdf::pdf_audit_redactions,
             commands::pdf::pdf_protect,
             commands::pdf::pdf_unlock,
             commands::pdf::pdf_redact,

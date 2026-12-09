@@ -4,10 +4,12 @@
   import {
     api,
     formatBackendError,
+    type FauxRedactionReport,
     type PdfCompareReport,
     type PdfEstimate,
     type PdfInspection,
     type PdfMetadata,
+    type PdfSpaceAuditReport,
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
@@ -15,7 +17,15 @@
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
   import PresetChips, { type PresetOption } from '$lib/components/PresetChips.svelte';
-  import { ArrowLeft, Play, CheckCircle2, RotateCw, Trash2, FolderOpen } from 'lucide-svelte';
+  import {
+    ArrowLeft,
+    Play,
+    CheckCircle2,
+    RotateCw,
+    Trash2,
+    FolderOpen,
+    ShieldAlert,
+  } from 'lucide-svelte';
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
@@ -31,13 +41,28 @@
     compressedBytes: number;
     prunedObjects: number;
     optimizedImages: number;
+    dedupedObjects: number;
+    monochromeConverted: number;
   } | null>(null);
-  let pdfCompressLevel = $state<'light' | 'balanced' | 'strong'>('balanced');
+  let pdfCompressLevel = $state<'light' | 'balanced' | 'strong' | 'ultra'>('balanced');
+  let spaceAudit = $state<PdfSpaceAuditReport | null>(null);
+  let fauxRedactionAudit = $state<FauxRedactionReport | null>(null);
+
+  const auditColors: Record<string, string> = {
+    images: '#ea580c',
+    fonts: '#0ea5e9',
+    content: '#10b981',
+    forms: '#8b5cf6',
+    metadata: '#f59e0b',
+    annots: '#ec4899',
+    overhead: '#64748b',
+  };
 
   const pdfCompressPresets: PresetOption[] = [
-    { id: 'light', label: 'Léger · Rapide', hint: 'Purge objets orphelins & flux vides' },
-    { id: 'balanced', label: 'Équilibré (Recommandé)', hint: 'FlateDecode complet + purge objets' },
-    { id: 'strong', label: 'Maximum · Poids mini', hint: 'Flate + suppression métadonnées/vignettes' },
+    { id: 'light', label: 'Léger · Rapide', hint: 'Purge orphelins & compression Flate' },
+    { id: 'balanced', label: 'Équilibré (PdfCraft Std)', hint: '150 DPI bicubic + déduplication SHA-256' },
+    { id: 'strong', label: 'Fort · Web', hint: '96 DPI + N&B 1-bit + purge vignettes' },
+    { id: 'ultra', label: 'Ultra Mobile · Max', hint: '78 DPI + N&B 1-bit + nettoyage total' },
   ];
 
   // Security options
@@ -215,6 +240,8 @@
     previewText = null;
     previewImageUrl = null;
     pageThumbs = {};
+    spaceAudit = null;
+    fauxRedactionAudit = null;
     if (!next.length) {
       inspection = null;
       return;
@@ -231,6 +258,14 @@
           if (tool?.id === 'pdf.organize') {
             void loadOrganizeThumbnails(next[0], info.pageCount);
           }
+        }
+        if (tool?.id === 'pdf.compress') {
+          api.pdfAuditSpace(next[0]).then((r) => (spaceAudit = r)).catch(() => {});
+        } else if (tool?.id === 'pdf.redact') {
+          api
+            .pdfAuditRedactions(next[0])
+            .then((r) => (fauxRedactionAudit = r))
+            .catch(() => {});
         }
       } catch (err) {
         inspection = null;
@@ -349,8 +384,10 @@
             compressedBytes: r.compressedBytes,
             prunedObjects: r.prunedObjects,
             optimizedImages: r.optimizedImages ?? 0,
+            dedupedObjects: r.dedupedObjects ?? 0,
+            monochromeConverted: r.monochromeConverted ?? 0,
           };
-          resultText = `Gain ${r.savedPercent}% (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)} · ${r.optimizedImages ?? 0} image(s) réencodée(s), ${r.prunedObjects} objets purgés) → ${r.outputPath}`;
+          resultText = `Gain ${r.savedPercent}% (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)} · ${r.optimizedImages ?? 0} img., ${r.dedupedObjects ?? 0} doublons, ${r.monochromeConverted ?? 0} N&B 1-bit, ${r.prunedObjects} purgés) → ${r.outputPath}`;
           break;
         }
         case 'pdf.watermark': {
@@ -635,11 +672,37 @@
         </div>
       {:else if tool.id === 'pdf.compress'}
         <PresetChips
-          title="Mode de compression PDF prédéfini"
+          title="Mode d’optimisation PDF (moteur PdfCraft)"
           items={pdfCompressPresets}
           activeId={pdfCompressLevel}
-          onselect={(id) => (pdfCompressLevel = id as 'light' | 'balanced' | 'strong')}
+          onselect={(id) => (pdfCompressLevel = id as 'light' | 'balanced' | 'strong' | 'ultra')}
         />
+        {#if spaceAudit && spaceAudit.categories.length > 0}
+          <div class="audit-card">
+            <div class="audit-head">
+              <span>Audit d’espace PDF ({spaceAudit.pageCount} p. · {fmtBytes(spaceAudit.totalBytes)})</span>
+              <span>Répartition par catégorie</span>
+            </div>
+            <div class="audit-bar" role="img" aria-label="Répartition de la taille du PDF">
+              {#each spaceAudit.categories as cat}
+                <div
+                  class="audit-seg"
+                  style="width:{Math.max(2, cat.percent)}%;background:{auditColors[cat.id] ?? '#64748b'}"
+                  title="{cat.label} : {fmtBytes(cat.bytes)} ({cat.percent}%)"
+                ></div>
+              {/each}
+            </div>
+            <div class="audit-legend">
+              {#each spaceAudit.categories as cat}
+                <span class="audit-item">
+                  <i style="background:{auditColors[cat.id] ?? '#64748b'}"></i>
+                  <span>{cat.label}</span>
+                  <strong class="tabular-nums">{fmtBytes(cat.bytes)} ({cat.percent}%)</strong>
+                </span>
+              {/each}
+            </div>
+          </div>
+        {/if}
       {:else if tool.id === 'pdf.watermark'}
         <div class="opt-grid">
           <label class="check">
@@ -792,6 +855,25 @@
             <span>Purger métadonnées, commentaires (/Annots), formulaires & scripts (/JS)</span>
           </label>
         </div>
+        {#if fauxRedactionAudit}
+          <div class="redaction-audit" class:warn={!fauxRedactionAudit.isClean}>
+            <div class="ra-head">
+              <ShieldAlert size={16} />
+              <strong>Audit de sécurité anti-censures factices</strong>
+              <span class="badge {fauxRedactionAudit.isClean ? 'badge-ready' : 'badge-missing'}">
+                {fauxRedactionAudit.isClean ? 'Sain' : `${fauxRedactionAudit.totalFindings} alerte(s)`}
+              </span>
+            </div>
+            <p class="ra-summary">{fauxRedactionAudit.summary}</p>
+            {#if fauxRedactionAudit.findings.length > 0}
+              <ul class="ra-list">
+                {#each fauxRedactionAudit.findings.slice(0, 6) as f}
+                  <li><strong>Page {f.page} · {f.label}</strong> — {f.detail}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
       {:else if tool.id === 'pdf.sign'}
         <div class="opt-grid">
           <label class="field">
@@ -902,7 +984,7 @@
             beforeBytes={lastCompressReport.originalBytes}
             afterBytes={lastCompressReport.compressedBytes}
             label="Compression PDF terminée"
-            subtitle="{lastCompressReport.optimizedImages} image(s) optimisée(s) · {lastCompressReport.prunedObjects} objets orphelins purgés"
+            subtitle="{lastCompressReport.optimizedImages} image(s) optimisée(s) · {lastCompressReport.monochromeConverted} N&B 1-bit · {lastCompressReport.dedupedObjects} doublon(s) fusionné(s) · {lastCompressReport.prunedObjects} objets purgés"
           />
         {/if}
         <div class="result-banner">
@@ -1234,5 +1316,101 @@
     border-radius: var(--radius-sm);
     cursor: crosshair;
     touch-action: none;
+  }
+
+  .audit-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+  }
+
+  .audit-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .audit-bar {
+    display: flex;
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--bg-soft);
+    gap: 2px;
+  }
+
+  .audit-seg {
+    height: 100%;
+    min-width: 4px;
+  }
+
+  .audit-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .audit-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .audit-item i {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+  }
+
+  .redaction-audit {
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .redaction-audit.warn {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.08);
+  }
+
+  .ra-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .ra-summary {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .ra-list {
+    margin: 4px 0 0 18px;
+    padding: 0;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
 </style>

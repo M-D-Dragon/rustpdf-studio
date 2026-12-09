@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod convert;
 pub mod inspect;
 pub mod ops;
@@ -364,6 +365,49 @@ mod tests {
             super::ops::compress_pdf_with_level(&heavy_pdf, &heavy_comp_pdf, "strong", |_, _| {})
                 .unwrap();
         assert!(rep_heavy.compressed_bytes < heavy_in_bytes);
+
+        // 4c. PdfCraft-style Space Audit, Monochrome 1-bit Flate, & Faux-Redaction Audit
+        let space = super::audit::audit_pdf_space(&heavy_pdf).unwrap();
+        assert!(space.total_bytes > 0);
+        assert!(space.categories.iter().any(|c| c.id == "images"));
+
+        let bw_img_path = ws.child("bw_scan.png");
+        let mut bw_img = image::GrayImage::new(600, 600);
+        for (x, y, px) in bw_img.enumerate_pixels_mut() {
+            *px = image::Luma([if (x + y) % 16 < 8 { 0 } else { 255 }]);
+        }
+        bw_img.save(&bw_img_path).unwrap();
+        let dup_bw_pdf = ws.child("dup_bw.pdf");
+        images_to_pdf(
+            &[bw_img_path.clone(), bw_img_path],
+            &dup_bw_pdf,
+            "a4",
+            5.0,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        let dup_comp_pdf = ws.child("dup_bw_opt.pdf");
+        let rep_bw =
+            super::ops::compress_pdf_with_level(&dup_bw_pdf, &dup_comp_pdf, "ultra", |_, _| {})
+                .unwrap();
+        assert!(rep_bw.deduped_objects >= 1 || rep_bw.monochrome_converted >= 1);
+        assert!(rep_bw.compressed_bytes < std::fs::metadata(&dup_bw_pdf).unwrap().len());
+
+        // Faux redaction detection: draw black box over existing page text without removing text
+        let faux_pdf = ws.child("faux_redact.pdf");
+        let mut fdoc = create_sample_pdf(&["SecretConfidentiel123"]);
+        let fid = *fdoc.get_pages().values().next().unwrap();
+        append_page_content(
+            &mut fdoc,
+            fid,
+            b"q 0 0 0 rg 70 715 180 24 re f Q\n".to_vec(),
+        )
+        .unwrap();
+        save_pdf(&mut fdoc, &faux_pdf).unwrap();
+        let faux_rep = super::audit::audit_faux_redactions(&faux_pdf).unwrap();
+        assert!(!faux_rep.is_clean);
+        assert!(faux_rep.findings.iter().any(|f| f.kind == "covered-text"));
 
         // 5. Metadata & text export
         let meta_out = ws.child("meta.pdf");

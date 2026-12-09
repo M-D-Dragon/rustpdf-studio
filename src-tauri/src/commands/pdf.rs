@@ -1,5 +1,8 @@
 ﻿use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
+use crate::modules::pdf::audit::{
+    audit_faux_redactions, audit_pdf_space, FauxRedactionReport, PdfSpaceAuditReport,
+};
 use crate::modules::pdf::convert;
 use crate::modules::pdf::inspect::{
     export_pdf_text, extract_pdf_images, inspect_pdf, update_metadata, PdfInspection, PdfMetadata,
@@ -1135,6 +1138,32 @@ pub async fn pdf_compare(
     PathValidator::check_extension(&right, &["pdf"])?;
 
     tokio::task::spawn_blocking(move || convert::compare_pdfs(&left, &right))
+        .await
+        .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn pdf_audit_space(
+    input: String,
+    state: State<'_, AppState>,
+) -> AppResult<PdfSpaceAuditReport> {
+    let settings = state.current_settings();
+    let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(&in_path, &["pdf"])?;
+    tokio::task::spawn_blocking(move || audit_pdf_space(&in_path))
+        .await
+        .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn pdf_audit_redactions(
+    input: String,
+    state: State<'_, AppState>,
+) -> AppResult<FauxRedactionReport> {
+    let settings = state.current_settings();
+    let in_path = PathValidator::validate_existing_file(&input, settings.max_file_size_mb)?;
+    PathValidator::check_extension(&in_path, &["pdf"])?;
+    tokio::task::spawn_blocking(move || audit_faux_redactions(&in_path))
         .await
         .map_err(|e| crate::errors::AppError::Processing(e.to_string()))?
 }

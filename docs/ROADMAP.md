@@ -131,6 +131,11 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 - **Bureautique, Web, Ebook & Données 100 % natifs Rust (zéro LibreOffice requis)** :
   - `PDF → Excel (.xlsx)` avec détection intelligente des colonnes, `PDF → PowerPoint (.pptx)` 16:9 haute fidélité page par page, `PDF → Word (.docx)` (texte / visuel / OCR), `PDF → EPUB (.epub)`, `PDF → HTML / Markdown / TXT / JSON / RTF / CSV` et `PDF → PDF/A-2b`.
   - `Word (.docx/.doc/.odt)`, `Excel (.xlsx/.ods/.xls)`, `PowerPoint (.pptx/.odp/.ppt)`, `HTML (.html/.htm)`, `EPUB (.epub)`, `RTF (.rtf)`, `JSON/XML/Log`, `Markdown/TXT` et `CSV → PDF` avec encodage WinAnsi fidèle des accents français.
+- **Compression & Audit PDF avancés (inspirés de `storytold/pdfcraft`)** :
+  - **Optimiseur `pdf.compress` multi-niveaux (`Léger`, `Équilibré`, `Fort`, `Ultra Mobile`)** : mesure de la résolution réelle d’affichage (`cm ... Do`) par image, rééchantillonnage bicubique `Catmull-Rom`, détection auto niveaux de gris & compaction monochrome 1-bit FlateDecode, déduplication SHA-256 des images/polices identiques, purge des `/XObject` inutilisés et garde-fou strict anti-gonflement.
+  - **Audit d’espace PDF (`pdf_audit_space`)** : graphique de répartition par catégorie (`Images`, `Polices`, `Contenu`, `Métadonnées`, `Annotations`) dans *Compresser PDF*.
+  - **Audit de censures factices (`pdf_audit_redactions`)** : détection des rectangles opaques noirs/blancs ou marques `/Redact` posés au-dessus d’un texte resté extractible dans *Censure & Assainissement*.
+- **Correctif fiabilité mise à jour automatique (`--finish-update`)** : suppression de `DETACHED_PROCESS`, CWD isolé dans `update-helper`, élévation UAC `ShellExecute` pour les MSI Per-Machine (`ALLUSERS=1`), journal `update-helper.log` et `msi-install.log`, et relance GUI garantie après installation.
 
 ---
 

@@ -4,9 +4,10 @@ use crate::storage::clean_display_path;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
@@ -20,8 +21,6 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-#[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x00000008;
 
 fn apply_no_window(cmd: &mut Command) {
     #[cfg(windows)]
@@ -764,14 +763,20 @@ pub async fn download_and_launch_installer(
         };
 
         let mut cmd = Command::new(&helper_exe);
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        cmd.args([
-            UPDATE_HELPER_FLAG,
-            &current_pid.to_string(),
-            &current_exe_str,
-            step_kind,
-            &clean_dest,
-        ]);
+        // Use CREATE_NO_WINDOW only (not DETACHED_PROCESS so desktop session & UAC/GUI child spawning work cleanly),
+        // close stdio pipes, and run with CWD inside helper_dir so target_exe's folder is never held locked.
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .current_dir(&helper_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .args([
+                UPDATE_HELPER_FLAG,
+                &current_pid.to_string(),
+                &current_exe_str,
+                step_kind,
+                &clean_dest,
+            ]);
         cmd.spawn().map_err(|e| {
             AppError::Processing(format!("lancement assistant mise à jour échoué : {e}"))
         })?;
@@ -795,17 +800,46 @@ pub async fn download_and_launch_installer(
 }
 
 #[cfg(windows)]
-fn detect_msi_scope_args(target_exe: &Path) -> Vec<&'static str> {
-    let exe_str = target_exe.to_string_lossy().to_ascii_lowercase();
-    if exe_str.contains("\\program files") {
-        vec!["ALLUSERS=1"]
-    } else {
-        vec!["ALLUSERS=2", "MSIINSTALLPERUSER=1"]
+fn append_helper_log(log_path: &Path, line: &str) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(f, "{line}");
     }
 }
 
 #[cfg(windows)]
-fn wait_for_process_exit_and_unlock(pid: u32, target_exe: &Path, is_binary_swap: bool) {
+fn is_registered_per_user_msi() -> bool {
+    let ps = r#"
+$ErrorActionPreference='SilentlyContinue'
+$hit = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+  Where-Object { $_.DisplayName -like '*RustPDF Studio*' -and $_.WindowsInstaller -eq 1 } |
+  Select-Object -First 1
+if ($hit) { 'PERUSER' }
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps]);
+    cmd.output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("PERUSER"))
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn detect_msi_scope_args(target_exe: &Path) -> Vec<&'static str> {
+    let exe_str = target_exe.to_string_lossy().to_ascii_lowercase();
+    if !exe_str.contains("\\program files") && is_registered_per_user_msi() {
+        vec!["ALLUSERS=2", "MSIINSTALLPERUSER=1"]
+    } else {
+        vec!["ALLUSERS=1"]
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_process_exit_and_unlock(
+    pid: u32,
+    target_exe: &Path,
+    is_binary_swap: bool,
+    log_path: &Path,
+) {
     let mut cmd = Command::new("powershell.exe");
     apply_no_window(&mut cmd);
     cmd.args([
@@ -815,26 +849,29 @@ fn wait_for_process_exit_and_unlock(pid: u32, target_exe: &Path, is_binary_swap:
         &format!("Wait-Process -Id {pid} -Timeout 45 -ErrorAction SilentlyContinue"),
     ]);
     let _ = cmd.output();
+    append_helper_log(log_path, &format!("old PID {pid} wait completed"));
 
     if is_binary_swap {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            if std::fs::OpenOptions::new()
-                .write(true)
-                .open(target_exe)
-                .is_ok()
+            if !target_exe.exists()
+                || std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(target_exe)
+                    .is_ok()
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(200));
         }
-    } else {
         std::thread::sleep(Duration::from_millis(250));
+    } else {
+        std::thread::sleep(Duration::from_millis(400));
     }
 }
 
 #[cfg(windows)]
-fn apply_portable_zip_swap(zip_path: &Path, target_exe: &Path) -> AppResult<()> {
+fn apply_portable_zip_swap(zip_path: &Path, target_exe: &Path, log_path: &Path) -> AppResult<()> {
     let target_dir = target_exe
         .parent()
         .ok_or_else(|| AppError::Processing("dossier cible introuvable".into()))?;
@@ -873,21 +910,171 @@ fn apply_portable_zip_swap(zip_path: &Path, target_exe: &Path) -> AppResult<()> 
         out.sync_all()?;
     }
 
-    if target_exe.exists() {
-        std::fs::rename(target_exe, &backup_old)?;
-    }
-    if let Err(e) = std::fs::rename(&staged_new, target_exe) {
-        if backup_old.exists() {
-            let _ = std::fs::rename(&backup_old, target_exe);
+    let mut swapped = false;
+    let mut last_err = None;
+    for _attempt in 0..12 {
+        if target_exe.exists() {
+            if let Err(e) = std::fs::rename(target_exe, &backup_old) {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
         }
-        return Err(e.into());
+        match std::fs::rename(&staged_new, target_exe) {
+            Ok(()) => {
+                swapped = true;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if backup_old.exists() && !target_exe.exists() {
+                    let _ = std::fs::rename(&backup_old, target_exe);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
     }
+
+    if !swapped {
+        let _ = std::fs::remove_file(&staged_new);
+        let msg = format!("remplacement binaire impossible : {:?}", last_err);
+        append_helper_log(log_path, &msg);
+        return Err(AppError::Processing(msg));
+    }
+
     let _ = std::fs::remove_file(&backup_old);
+    append_helper_log(
+        log_path,
+        &format!("portable swap succeeded -> {}", target_exe.display()),
+    );
     Ok(())
 }
 
+#[cfg(windows)]
+fn run_msi_with_shell_elevation(
+    payload: &Path,
+    log_file: &Path,
+    is_per_user: bool,
+    helper_log: &Path,
+) -> bool {
+    let payload_s = clean_display_path(payload).replace('\'', "''");
+    let msi_log_s = clean_display_path(log_file).replace('\'', "''");
+    let ui_flag = if is_per_user { "/qn" } else { "/passive" };
+    let scope_part = if is_per_user {
+        "'ALLUSERS=2', 'MSIINSTALLPERUSER=1'"
+    } else {
+        "'ALLUSERS=1'"
+    };
+    let verb = if is_per_user { "" } else { " -Verb RunAs" };
+    let script = format!(
+        "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '{payload_s}', '{ui_flag}', '/norestart', '/l*v', '{msi_log_s}', {scope_part}){verb} -Wait -PassThru; \
+         if ($p) {{ exit $p.ExitCode }} else {{ exit 1 }}"
+    );
+
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    match cmd.status() {
+        Ok(st) => {
+            append_helper_log(
+                helper_log,
+                &format!("msiexec finished with status {:?}", st.code()),
+            );
+            matches!(st.code(), Some(0 | 3010 | 1641))
+        }
+        Err(e) => {
+            append_helper_log(helper_log, &format!("powershell msiexec failed: {e}"));
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+fn find_installed_msi_exe(fallback: &Path) -> PathBuf {
+    let ps = r#"
+$ErrorActionPreference='SilentlyContinue'
+$roots = @(
+  'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$hit = Get-ItemProperty $roots | Where-Object { $_.DisplayName -like '*RustPDF Studio*' -and $_.InstallLocation } | Select-Object -First 1
+if ($hit) { $hit.InstallLocation }
+"#;
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps]);
+    if let Ok(out) = cmd.output() {
+        let raw = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if !raw.is_empty() {
+            let p = PathBuf::from(raw).join("rustpdf-studio.exe");
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        candidates.push(PathBuf::from(pf).join("RustPDF Studio\\rustpdf-studio.exe"));
+    }
+    if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&la).join("Programs\\RustPDF Studio\\rustpdf-studio.exe"));
+        candidates.push(PathBuf::from(la).join("RustPDF Studio\\rustpdf-studio.exe"));
+    }
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return found;
+    }
+    fallback.to_path_buf()
+}
+
+#[cfg(windows)]
+fn relaunch_gui_app(exe: &Path, log_path: &Path) {
+    if !exe.is_file() {
+        append_helper_log(
+            log_path,
+            &format!("relaunch skipped: exe missing at {}", exe.display()),
+        );
+        return;
+    }
+    // Allow single-instance named mutex / WebView2 handles from old process to release completely.
+    std::thread::sleep(Duration::from_millis(450));
+
+    let mut direct = Command::new(exe);
+    if let Some(parent) = exe.parent() {
+        direct.current_dir(parent);
+    }
+    direct
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    match direct.spawn() {
+        Ok(child) => {
+            append_helper_log(
+                log_path,
+                &format!("relaunched {} (pid {})", exe.display(), child.id()),
+            );
+        }
+        Err(e) => {
+            append_helper_log(
+                log_path,
+                &format!("direct relaunch failed ({e}), trying explorer.exe fallback"),
+            );
+            let _ = Command::new("explorer.exe")
+                .arg(exe)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+}
+
 /// Invoked at process startup before initializing UI/single-instance when started as `--finish-update`.
-/// Mirrors craft-launcher's detached helper flow: waits for old PID, swaps binary or runs quiet MSI, then relaunches.
+/// Mirrors craft-launcher's detached helper flow: waits for old PID, swaps binary or runs elevated MSI, then relaunches cleanly.
 pub fn try_run_update_helper(args: &[OsString]) -> Option<i32> {
     if args.first().and_then(|s| s.to_str()) != Some(UPDATE_HELPER_FLAG) {
         return None;
@@ -905,48 +1092,45 @@ pub fn try_run_update_helper(args: &[OsString]) -> Option<i32> {
         let step_kind = args[3].to_string_lossy();
         let payload = PathBuf::from(&args[4]);
 
+        let log_dir = payload
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let log_path = log_dir.join("update-helper.log");
+        let _ = std::fs::remove_file(&log_path);
+        append_helper_log(
+            &log_path,
+            &format!(
+                "helper start: pid={pid}, target={}, kind={step_kind}, payload={}",
+                target_exe.display(),
+                payload.display()
+            ),
+        );
+
         let is_swap = step_kind == "portable-zip" || step_kind == "exe";
-        wait_for_process_exit_and_unlock(pid, &target_exe, is_swap);
+        wait_for_process_exit_and_unlock(pid, &target_exe, is_swap, &log_path);
 
         let mut relaunch_exe = target_exe.clone();
         if step_kind == "portable-zip" {
-            if apply_portable_zip_swap(&payload, &target_exe).is_ok() {
+            if apply_portable_zip_swap(&payload, &target_exe, &log_path).is_ok() {
                 let _ = std::fs::remove_file(&payload);
             }
         } else if step_kind == "msi" {
             let scope_args = detect_msi_scope_args(&target_exe);
             let is_per_user = scope_args.contains(&"MSIINSTALLPERUSER=1");
-            let mut msi = Command::new("msiexec.exe");
-            msi.args(["/i"])
-                .arg(&payload)
-                .args([if is_per_user { "/qn" } else { "/passive" }, "/norestart"])
-                .args(&scope_args);
-            let _ = msi.status();
+            let msi_log = log_dir.join("msi-install.log");
+            let ok = run_msi_with_shell_elevation(&payload, &msi_log, is_per_user, &log_path);
             let _ = std::fs::remove_file(&payload);
-
-            if !relaunch_exe.exists() {
-                let mut candidates = Vec::new();
-                if let Some(pf) = std::env::var_os("ProgramFiles") {
-                    candidates.push(PathBuf::from(pf).join("RustPDF Studio\\rustpdf-studio.exe"));
-                }
-                if let Some(la) = std::env::var_os("LOCALAPPDATA") {
-                    candidates.push(
-                        PathBuf::from(&la).join("Programs\\RustPDF Studio\\rustpdf-studio.exe"),
-                    );
-                    candidates.push(PathBuf::from(la).join("RustPDF Studio\\rustpdf-studio.exe"));
-                }
-                if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-                    relaunch_exe = found;
-                }
+            if ok {
+                relaunch_exe = find_installed_msi_exe(&target_exe);
             }
         } else if step_kind == "exe" && payload.is_file() {
-            let _ = Command::new(&payload).args(["/S"]).status();
+            let st = Command::new(&payload).args(["/S"]).status();
+            append_helper_log(&log_path, &format!("exe installer status: {:?}", st));
             let _ = std::fs::remove_file(&payload);
         }
 
-        if relaunch_exe.is_file() {
-            let _ = Command::new(&relaunch_exe).spawn();
-        }
+        relaunch_gui_app(&relaunch_exe, &log_path);
         Some(0)
     }
 
@@ -972,5 +1156,33 @@ mod tests {
         assert!(is_newer_tag("0.8.1", "v0.8.2", "stable"));
         assert!(!is_newer_tag("0.8.2", "v0.8.2", "stable"));
         assert!(is_newer_tag("0.8.2", "v0.8.2.1", "stable"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_zip_swap_replaces_exe_atomically() {
+        let base = std::env::temp_dir().join("rustpdf_updater_swap_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let target_exe = base.join("rustpdf-studio.exe");
+        std::fs::write(&target_exe, b"OLD_BINARY").unwrap();
+
+        let zip_path = base.join("update.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file(
+                "rustpdf-studio.exe",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zw.write_all(b"NEW_BINARY_V090").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let log_path = base.join("update-helper.log");
+        apply_portable_zip_swap(&zip_path, &target_exe, &log_path).unwrap();
+        assert_eq!(std::fs::read(&target_exe).unwrap(), b"NEW_BINARY_V090");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
