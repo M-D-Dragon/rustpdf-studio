@@ -14,7 +14,7 @@ use tauri::AppHandle;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-pub const APP_DISPLAY_VERSION: &str = "0.9.1";
+pub const APP_DISPLAY_VERSION: &str = "0.9.2";
 pub const UPDATE_HELPER_FLAG: &str = "--finish-update";
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,7 @@ pub struct AppUpdateInfo {
     pub latest_tag: Option<String>,
     pub latest_name: Option<String>,
     pub is_prerelease: bool,
+    pub is_hotfix: bool,
     pub published_at: Option<String>,
     pub release_notes: Option<String>,
     pub release_url: Option<String>,
@@ -97,7 +98,7 @@ pub fn validate_repo_slug(raw: &str) -> AppResult<String> {
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.len() != 2 {
         return Err(AppError::Validation(
-            "format de dépôt GitHub invalide (attendu : proprietaire/depot)".into(),
+            "format de dÃ©pÃ´t GitHub invalide (attendu : proprietaire/depot)".into(),
         ));
     }
     let valid_part = |s: &str| {
@@ -107,7 +108,7 @@ pub fn validate_repo_slug(raw: &str) -> AppResult<String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
     };
     if !valid_part(parts[0]) || !valid_part(parts[1]) {
-        return Err(AppError::Validation("nom de dépôt GitHub invalide".into()));
+        return Err(AppError::Validation("nom de dÃ©pÃ´t GitHub invalide".into()));
     }
     Ok(format!("{}/{}", parts[0], parts[1]))
 }
@@ -392,9 +393,9 @@ pub fn launch_app_uninstall() -> AppResult<String> {
             Command::new("msiexec.exe")
                 .args(["/x", &guid])
                 .spawn()
-                .map_err(|e| AppError::Processing(format!("msiexec échoué : {e}")))?;
+                .map_err(|e| AppError::Processing(format!("msiexec Ã©chouÃ© : {e}")))?;
             return Ok(format!(
-                "Assistant de désinstallation Windows Installer (.msi) lancé pour {guid}."
+                "Assistant de dÃ©sinstallation Windows Installer (.msi) lancÃ© pour {guid}."
             ));
         }
     }
@@ -404,13 +405,13 @@ pub fn launch_app_uninstall() -> AppResult<String> {
         if candidate.is_file() {
             Command::new(&candidate)
                 .spawn()
-                .map_err(|e| AppError::Processing(format!("désinstalleur NSIS échoué : {e}")))?;
-            return Ok("Assistant de désinstallation NSIS lancé.".into());
+                .map_err(|e| AppError::Processing(format!("dÃ©sinstalleur NSIS Ã©chouÃ© : {e}")))?;
+            return Ok("Assistant de dÃ©sinstallation NSIS lancÃ©.".into());
         }
     }
 
     Err(AppError::Validation(
-        "Aucune installation MSI ou NSIS détectée dans le registre Windows (mode portable/développement)."
+        "Aucune installation MSI ou NSIS dÃ©tectÃ©e dans le registre Windows (mode portable/dÃ©veloppement)."
             .into(),
     ))
 }
@@ -418,7 +419,7 @@ pub fn launch_app_uninstall() -> AppResult<String> {
 #[cfg(not(target_os = "windows"))]
 pub fn launch_app_uninstall() -> AppResult<String> {
     Err(AppError::Validation(
-        "Désinstallation système guidée prise en charge uniquement sous Windows (.msi / .exe)."
+        "DÃ©sinstallation systÃ¨me guidÃ©e prise en charge uniquement sous Windows (.msi / .exe)."
             .into(),
     ))
 }
@@ -446,6 +447,7 @@ pub async fn check_github_update(
                 latest_tag: None,
                 latest_name: None,
                 is_prerelease: false,
+                is_hotfix: false,
                 published_at: None,
                 release_notes: None,
                 release_url: None,
@@ -478,6 +480,7 @@ pub async fn check_github_update(
             latest_tag: None,
             latest_name: None,
             is_prerelease: false,
+            is_hotfix: false,
             published_at: None,
             release_notes: None,
             release_url: None,
@@ -509,16 +512,16 @@ pub async fn check_github_update(
         let out = match cmd.output() {
             Ok(o) => o,
             Err(e) => {
-                return make_err(format!("Vérification impossible ({e}) — mode hors-ligne."));
+                return make_err(format!("VÃ©rification impossible ({e}) â€” mode hors-ligne."));
             }
         };
 
         if !out.status.success() {
             let err_txt = String::from_utf8_lossy(&out.stderr);
             let msg = if err_txt.contains("404") {
-                format!("Dépôt GitHub '{repo_clone}' introuvable ou aucune release publiée.")
+                format!("DÃ©pÃ´t GitHub '{repo_clone}' introuvable ou aucune release publiÃ©e.")
             } else {
-                "Aucune réponse GitHub Releases (vérifiez votre connexion Internet).".to_string()
+                "Aucune rÃ©ponse GitHub Releases (vÃ©rifiez votre connexion Internet).".to_string()
             };
             return make_err(msg);
         }
@@ -526,7 +529,7 @@ pub async fn check_github_update(
         let releases: Vec<GhRelease> = match serde_json::from_slice(&out.stdout) {
             Ok(list) => list,
             Err(e) => {
-                return make_err(format!("Réponse GitHub illisible : {e}"));
+                return make_err(format!("RÃ©ponse GitHub illisible : {e}"));
             }
         };
 
@@ -539,19 +542,27 @@ pub async fn check_github_update(
         };
 
         let Some(rel) = selected else {
-            return make_err(format!("Aucune release publiée pour le canal {ch_clone}."));
+            return make_err(format!("Aucune release publiÃ©e pour le canal {ch_clone}."));
         };
 
         let newer = is_newer_tag(&cur_clone, &rel.tag_name, &ch_clone);
+        let is_hotfix = parse_semver(&rel.tag_name)
+            .map(|(_, _, _, patch4)| patch4 > 0)
+            .unwrap_or(false)
+            || rel.tag_name.to_ascii_lowercase().contains("hotfix");
         let (asset, alt_asset) = pick_installer_assets(&rel.assets, &inst_clone.install_kind);
         let sha_map = fetch_sha256_map(&rel.assets);
         let asset_sha256 = asset.and_then(|a| sha_map.get(&a.name).cloned());
         let alt_asset_sha256 = alt_asset.and_then(|a| sha_map.get(&a.name).cloned());
         let status_message = if newer {
-            format!("Nouvelle version {} disponible !", rel.tag_name)
+            if is_hotfix {
+                format!("Correctif rapide {} disponible !", rel.tag_name)
+            } else {
+                format!("Nouvelle version {} disponible !", rel.tag_name)
+            }
         } else {
             format!(
-                "À jour — v{} (dernière release : {}).",
+                "Ã€ jour â€” v{} (derniÃ¨re release : {}).",
                 cur_clone, rel.tag_name
             )
         };
@@ -564,6 +575,7 @@ pub async fn check_github_update(
             latest_tag: Some(rel.tag_name.clone()),
             latest_name: rel.name.clone(),
             is_prerelease: rel.prerelease,
+            is_hotfix,
             published_at: rel.published_at.clone(),
             release_notes: rel.body.clone(),
             release_url: Some(rel.html_url.clone()),
@@ -588,6 +600,7 @@ pub async fn check_github_update(
         latest_tag: None,
         latest_name: None,
         is_prerelease: false,
+        is_hotfix: false,
         published_at: None,
         release_notes: None,
         release_url: None,
@@ -600,7 +613,7 @@ pub async fn check_github_update(
         alt_asset_size_bytes: 0,
         alt_asset_sha256: None,
         install_info,
-        status_message: format!("Erreur interne de vérification : {e}"),
+        status_message: format!("Erreur interne de vÃ©rification : {e}"),
     })
 }
 
@@ -616,7 +629,7 @@ pub async fn download_and_launch_installer(
         || asset_url.starts_with("https://objects.githubusercontent.com/"))
     {
         return Err(AppError::Validation(
-            "URL de téléchargement refusée (seules les releases GitHub HTTPS officielles sont autorisées)."
+            "URL de tÃ©lÃ©chargement refusÃ©e (seules les releases GitHub HTTPS officielles sont autorisÃ©es)."
                 .into(),
         ));
     }
@@ -635,7 +648,7 @@ pub async fn download_and_launch_installer(
     let dest: PathBuf = updates_dir.join(&clean_name);
 
     let (job, token): (_, CancelToken) =
-        jobs.register_job("app.update", &format!("Mise à jour : {clean_name}"));
+        jobs.register_job("app.update", &format!("Mise Ã  jour : {clean_name}"));
     let _permit = jobs.acquire_slot().await;
 
     jobs.update_progress(
@@ -644,7 +657,7 @@ pub async fn download_and_launch_installer(
         JobUpdate {
             status: JobStatus::Running,
             progress: 10,
-            message: format!("Téléchargement depuis GitHub : {clean_name}..."),
+            message: format!("TÃ©lÃ©chargement depuis GitHub : {clean_name}..."),
             output_path: None,
             error_message: None,
         },
@@ -676,17 +689,17 @@ pub async fn download_and_launch_installer(
 
         let out = cmd
             .output()
-            .map_err(|e| AppError::Processing(format!("téléchargement échoué : {e}")))?;
+            .map_err(|e| AppError::Processing(format!("tÃ©lÃ©chargement Ã©chouÃ© : {e}")))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             return Err(AppError::Processing(format!(
-                "Téléchargement GitHub échoué : {err}"
+                "TÃ©lÃ©chargement GitHub Ã©chouÃ© : {err}"
             )));
         }
         let len = std::fs::metadata(&dest_clone)?.len();
         if len < 50_000 {
             return Err(AppError::Processing(
-                "Fichier téléchargé incomplet ou corrompu".into(),
+                "Fichier tÃ©lÃ©chargÃ© incomplet ou corrompu".into(),
             ));
         }
         if let Some(exp) = expected_sha {
@@ -694,7 +707,7 @@ pub async fn download_and_launch_installer(
             if got != exp {
                 let _ = std::fs::remove_file(&dest_clone);
                 return Err(AppError::Processing(format!(
-                    "Vérification SHA-256 échouée pour {dest_clone:?} (attendu {exp}, reçu {got})."
+                    "VÃ©rification SHA-256 Ã©chouÃ©e pour {dest_clone:?} (attendu {exp}, reÃ§u {got})."
                 )));
             }
         }
@@ -710,7 +723,7 @@ pub async fn download_and_launch_installer(
             JobUpdate {
                 status: JobStatus::Failed,
                 progress: 0,
-                message: "Téléchargement échoué".into(),
+                message: "TÃ©lÃ©chargement Ã©chouÃ©".into(),
                 output_path: None,
                 error_message: Some(err.to_string()),
             },
@@ -726,7 +739,7 @@ pub async fn download_and_launch_installer(
         JobUpdate {
             status: JobStatus::Completed,
             progress: 96,
-            message: format!("Application de la mise à jour & redémarrage : {clean_name}"),
+            message: format!("Application de la mise Ã  jour & redÃ©marrage : {clean_name}"),
             output_path: Some(clean_dest.clone()),
             error_message: None,
         },
@@ -736,7 +749,7 @@ pub async fn download_and_launch_installer(
     {
         let current_pid = std::process::id();
         let current_exe = std::env::current_exe()
-            .map_err(|e| AppError::Processing(format!("exécutable courant introuvable : {e}")))?;
+            .map_err(|e| AppError::Processing(format!("exÃ©cutable courant introuvable : {e}")))?;
         let current_exe_str = clean_display_path(&current_exe);
 
         let helper_dir = temp_dir.join("update-helper");
@@ -749,7 +762,7 @@ pub async fn download_and_launch_installer(
         );
         std::fs::copy(&current_exe, &helper_exe).map_err(|e| {
             AppError::Processing(format!(
-                "impossible de copier l'assistant de mise à jour : {e}"
+                "impossible de copier l'assistant de mise Ã  jour : {e}"
             ))
         })?;
 
@@ -778,7 +791,7 @@ pub async fn download_and_launch_installer(
                 &clean_dest,
             ]);
         cmd.spawn().map_err(|e| {
-            AppError::Processing(format!("lancement assistant mise à jour échoué : {e}"))
+            AppError::Processing(format!("lancement assistant mise Ã  jour Ã©chouÃ© : {e}"))
         })?;
 
         let app_exit = app.clone();
@@ -877,7 +890,7 @@ fn apply_portable_zip_swap(zip_path: &Path, target_exe: &Path, log_path: &Path) 
         .ok_or_else(|| AppError::Processing("dossier cible introuvable".into()))?;
     let file = std::fs::File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| AppError::Processing(format!("archive mise à jour invalide : {e}")))?;
+        .map_err(|e| AppError::Processing(format!("archive mise Ã  jour invalide : {e}")))?;
 
     let mut found_idx = None;
     for idx in 0..archive.len() {
@@ -894,58 +907,95 @@ fn apply_portable_zip_swap(zip_path: &Path, target_exe: &Path, log_path: &Path) 
     }
 
     let idx = found_idx.ok_or_else(|| {
-        AppError::Processing("exécutable introuvable dans l'archive de mise à jour".into())
+        AppError::Processing("exÃ©cutable introuvable dans l'archive de mise Ã  jour".into())
     })?;
+
+    // Extract to temp dir next to zip first so non-writable Program Files targets can fall back to UAC elevation.
+    let temp_extract = zip_path
+        .parent()
+        .unwrap_or(target_dir)
+        .join("hotfix-staged-rustpdf.exe");
+    let _ = std::fs::remove_file(&temp_extract);
+    {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::Processing(e.to_string()))?;
+        let mut out = std::fs::File::create(&temp_extract)?;
+        std::io::copy(&mut entry, &mut out)?;
+        out.sync_all()?;
+    }
+
     let staged_new = target_dir.join(".rustpdf-studio.new.exe");
     let backup_old = target_dir.join(".rustpdf-studio.old.exe");
     let _ = std::fs::remove_file(&staged_new);
     let _ = std::fs::remove_file(&backup_old);
 
-    {
-        let mut entry = archive
-            .by_index(idx)
-            .map_err(|e| AppError::Processing(e.to_string()))?;
-        let mut out = std::fs::File::create(&staged_new)?;
-        std::io::copy(&mut entry, &mut out)?;
-        out.sync_all()?;
-    }
-
-    let mut swapped = false;
-    let mut last_err = None;
-    for _attempt in 0..12 {
-        if target_exe.exists() {
-            if let Err(e) = std::fs::rename(target_exe, &backup_old) {
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(250));
-                continue;
-            }
-        }
-        match std::fs::rename(&staged_new, target_exe) {
-            Ok(()) => {
-                swapped = true;
-                break;
-            }
-            Err(e) => {
-                last_err = Some(e);
-                if backup_old.exists() && !target_exe.exists() {
-                    let _ = std::fs::rename(&backup_old, target_exe);
+    if std::fs::copy(&temp_extract, &staged_new).is_ok() {
+        let mut swapped = false;
+        let mut last_err = None;
+        for _attempt in 0..12 {
+            if target_exe.exists() {
+                if let Err(e) = std::fs::rename(target_exe, &backup_old) {
+                    last_err = Some(e);
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
                 }
-                std::thread::sleep(Duration::from_millis(250));
+            }
+            match std::fs::rename(&staged_new, target_exe) {
+                Ok(()) => {
+                    swapped = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if backup_old.exists() && !target_exe.exists() {
+                        let _ = std::fs::rename(&backup_old, target_exe);
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
             }
         }
+        let _ = std::fs::remove_file(&temp_extract);
+        let _ = std::fs::remove_file(&backup_old);
+        if swapped {
+            append_helper_log(
+                log_path,
+                &format!("portable swap succeeded -> {}", target_exe.display()),
+            );
+            return Ok(());
+        }
+        append_helper_log(
+            log_path,
+            &format!(
+                "direct swap fell back after {:?}, trying elevation",
+                last_err
+            ),
+        );
+    } else {
+        // Re-extract fresh copy into temp_extract if needed and elevate swap (Program Files / Admin install)
+        let _ = std::fs::remove_file(&staged_new);
     }
 
-    if !swapped {
-        let _ = std::fs::remove_file(&staged_new);
-        let msg = format!("remplacement binaire impossible : {:?}", last_err);
+    let src_s = clean_display_path(&temp_extract).replace('\'', "''");
+    let dst_s = clean_display_path(target_exe).replace('\'', "''");
+    let ps = format!(
+        "Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -ArgumentList @('-NoProfile','-NonInteractive','-Command','Copy-Item -LiteralPath ''{src_s}'' -Destination ''{dst_s}'' -Force')"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
+    let status = cmd
+        .status()
+        .map_err(|e| AppError::Processing(e.to_string()))?;
+    let _ = std::fs::remove_file(&temp_extract);
+    if !status.success() {
+        let msg = "remplacement binaire (Ã©lÃ©vation) annulÃ© ou Ã©chouÃ©".to_string();
         append_helper_log(log_path, &msg);
         return Err(AppError::Processing(msg));
     }
-
-    let _ = std::fs::remove_file(&backup_old);
     append_helper_log(
         log_path,
-        &format!("portable swap succeeded -> {}", target_exe.display()),
+        &format!("elevated hotfix swap succeeded -> {}", target_exe.display()),
     );
     Ok(())
 }
@@ -1186,3 +1236,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+

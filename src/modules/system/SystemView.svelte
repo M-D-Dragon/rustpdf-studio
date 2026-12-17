@@ -8,6 +8,10 @@
     CircuitBoard,
     MemoryStick,
     HardDrive,
+    Network,
+    BatteryCharging,
+    CheckCircle2,
+    Zap,
     RefreshCw,
     Copy,
     Check,
@@ -73,19 +77,20 @@
     if (!hw) return;
     const text = [
       `RustPDF Studio v${hw.appVersion} (${hw.appInstall.installKind.toUpperCase()})`,
-      `PC: ${hw.hostname} | OS: ${hw.osName} (${hw.cpu.arch}) | Uptime: ${formatUptime(hw.uptimeSec)}`,
-      `CPU: ${hw.cpu.brand} (${hw.cpu.physicalCores} cœurs / ${hw.cpu.logicalThreads} threads, ${hw.cpu.frequencyMhz} MHz)`,
-      `Carte mère: ${hw.motherboard.manufacturer} ${hw.motherboard.product} | BIOS ${hw.motherboard.biosVersion}`,
-      `RAM: ${hw.usedRamGb}/${hw.totalRamGb} Go (${hw.ramUsedPercent}%)`,
+      `PC: ${hw.hostname} (${hw.currentUser}) | OS: ${hw.osName} ${hw.osBuild} (${hw.cpu.arch}) | Uptime: ${formatUptime(hw.uptimeSec)} | Processus: ${hw.processCount}`,
+      `CPU: ${hw.cpu.brand} (${hw.cpu.physicalCores} cœurs / ${hw.cpu.logicalThreads} threads, ${hw.cpu.frequencyMhz} MHz${hw.cpu.l3CacheMb ? `, L3 ${hw.cpu.l3CacheMb} Mo` : ''})`,
+      `Carte mère: ${hw.motherboard.manufacturer} ${hw.motherboard.product} | BIOS ${hw.motherboard.biosVersion} | ${hw.motherboard.bootMode}`,
+      `RAM: ${hw.usedRamGb}/${hw.totalRamGb} Go (${hw.ramUsedPercent}%) | Swap: ${hw.usedSwapGb}/${hw.totalSwapGb} Go`,
       ...hw.gpus.map(
         (g) =>
-          `GPU: ${g.name}${g.vramGb ? ` (${g.vramGb} Go VRAM)` : ''}${g.driverVersion ? ` · Pilote ${g.driverVersion}` : ''}`
+          `GPU: ${g.name}${g.vramGb ? ` (${g.vramGb} Go VRAM)` : ''}${g.driverVersion ? ` · Pilote ${g.driverVersion}` : ''}${g.resolution ? ` · ${g.resolution}${g.refreshRateHz ? ` @${g.refreshRateHz}Hz` : ''}` : ''}`
       ),
-      `Encodeurs GPU: ${hw.mediaEncoders.availableEncoders.join(', ') || 'Aucun détecté'}`,
+      `Encodeurs GPU: ${hw.mediaEncoders.availableEncoders.join(', ') || 'Aucun détecté (repli CPU prêt)'}`,
       `Encodeurs CPU: ${hw.mediaEncoders.availableCpuEncoders.join(', ') || 'Aucun (FFmpeg requis)'}`,
       ...hw.storage.map(
         (s) => `Disque ${s.mountPoint} (${s.kind}): ${s.availableGb} Go libre / ${s.totalGb} Go`
       ),
+      `Compatibilité: ${hw.compatibility.tierLabel}`,
     ].join('\n');
     try {
       await navigator.clipboard.writeText(text);
@@ -144,9 +149,9 @@
       <h1>Système & Matériel PC</h1>
       <p class="sys-sub">
         {#if hw}
-          {hw.hostname} · {hw.osName} ({hw.cpu.arch}) · Allumé depuis {formatUptime(hw.uptimeSec)}
+          {hw.hostname} ({hw.currentUser}) · {hw.osName}{hw.osBuild ? ` · ${hw.osBuild}` : ''} · {hw.processCount} processus · Allumé depuis {formatUptime(hw.uptimeSec)}
         {:else}
-          Analyse des composants du PC (CPU, GPU, Carte mère, RAM, Stockage)...
+          Analyse des composants du PC (CPU, GPU, Carte mère, RAM, Réseau, Stockage)...
         {/if}
       </p>
     </div>
@@ -210,7 +215,37 @@
               <strong class="font-mono">{hw.cpu.socketOrCaption}</strong>
             </div>
           {/if}
+          {#if hw.cpu.l3CacheMb || hw.cpu.l2CacheKb}
+            <div class="spec-item">
+              <span>Cache L2 / L3</span>
+              <strong class="tabular-nums">
+                {hw.cpu.l2CacheKb ? `${hw.cpu.l2CacheKb} Ko L2` : ''}{hw.cpu.l2CacheKb && hw.cpu.l3CacheMb ? ' · ' : ''}{hw.cpu.l3CacheMb ? `${hw.cpu.l3CacheMb} Mo L3` : ''}
+              </strong>
+            </div>
+          {/if}
+          {#if hw.cpu.maxClockMhz}
+            <div class="spec-item">
+              <span>Fréquence max</span>
+              <strong class="tabular-nums">{(hw.cpu.maxClockMhz / 1000).toFixed(2)} GHz</strong>
+            </div>
+          {/if}
         </div>
+
+        {#if hw.cpu.perCoreUsage && hw.cpu.perCoreUsage.length > 0}
+          <div class="core-section">
+            <span class="enc-label">Charge temps réel par thread ({hw.cpu.perCoreUsage.length} threads) :</span>
+            <div class="core-grid">
+              {#each hw.cpu.perCoreUsage as u, idx}
+                <div class="core-cell" title="Thread {idx} : {u.toFixed(0)}%">
+                  <div class="core-bar-track">
+                    <div class="core-bar-fill" style="width:{Math.min(100, Math.max(3, u))}%"></div>
+                  </div>
+                  <span class="tabular-nums">T{idx} {u.toFixed(0)}%</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
       </section>
 
       <!-- Motherboard & BIOS -->
@@ -218,9 +253,14 @@
         <div class="hw-head">
           <span class="hw-ico"><CircuitBoard size={18} /></span>
           <div>
-            <span class="hw-kicker">CARTE MÈRE & BIOS</span>
+            <span class="hw-kicker">CARTE MÈRE, BIOS & SÉCURITÉ</span>
             <h2>{hw.motherboard.manufacturer} {hw.motherboard.product}</h2>
           </div>
+          {#if hw.batteryPercent != null}
+            <span class="badge badge-ready tabular-nums">
+              <BatteryCharging size={12} /> {hw.batteryPercent}% · {hw.powerSource}
+            </span>
+          {/if}
         </div>
 
         <div class="spec-grid">
@@ -236,6 +276,18 @@
             <span>Date / Rév.</span>
             <strong class="tabular-nums">{hw.motherboard.biosDate || hw.motherboard.version || '—'}</strong>
           </div>
+          <div class="spec-item">
+            <span>Amorçage &amp; Sécurité</span>
+            <strong class="font-mono">
+              {hw.motherboard.bootMode}{hw.motherboard.secureBoot === true ? ' · Secure Boot ON' : hw.motherboard.secureBoot === false ? ' · Secure Boot OFF' : ''}
+            </strong>
+          </div>
+          <div class="spec-item">
+            <span>Puce TPM / Alimentation</span>
+            <strong>
+              {hw.motherboard.tpmPresent === true ? 'TPM 2.0 actif' : hw.motherboard.tpmPresent === false ? 'Sans TPM' : 'Standard'} · {hw.powerSource}
+            </strong>
+          </div>
         </div>
       </section>
 
@@ -244,7 +296,7 @@
         <div class="hw-head">
           <span class="hw-ico"><MemoryStick size={18} /></span>
           <div>
-            <span class="hw-kicker">MÉMOIRE VIVE (RAM)</span>
+            <span class="hw-kicker">MÉMOIRE VIVE (RAM) &amp; SWAP</span>
             <h2>{hw.totalRamGb} Go Installés</h2>
           </div>
           <span class="hw-stat tabular-nums">{hw.ramUsedPercent}%</span>
@@ -260,12 +312,14 @@
 
         <div class="spec-grid">
           <div class="spec-item">
-            <span>Utilisée</span>
-            <strong class="tabular-nums">{hw.usedRamGb} Go</strong>
+            <span>RAM utilisée / libre</span>
+            <strong class="tabular-nums">{hw.usedRamGb} Go / {hw.availableRamGb} Go</strong>
           </div>
           <div class="spec-item">
-            <span>Disponible</span>
-            <strong class="tabular-nums">{hw.availableRamGb} Go</strong>
+            <span>Mémoire virtuelle (Swap)</span>
+            <strong class="tabular-nums">
+              {hw.usedSwapGb} / {hw.totalSwapGb} Go ({hw.swapUsedPercent}%)
+            </strong>
           </div>
         </div>
 
@@ -273,9 +327,9 @@
           <div class="dimm-list">
             {#each hw.memoryModules as dimm}
               <div class="dimm-pill">
-                <span class="font-mono">{dimm.slot}</span>
+                <span class="font-mono">{dimm.slot}{dimm.formFactor ? ` (${dimm.formFactor})` : ''}</span>
                 <strong>{dimm.capacityGb} Go {dimm.memoryType}</strong>
-                <span>{dimm.speedMhz ? `${dimm.speedMhz} MHz` : dimm.manufacturer}</span>
+                <span>{dimm.speedMhz ? `${dimm.speedMhz} MHz` : dimm.manufacturer}{dimm.partNumber ? ` · ${dimm.partNumber}` : ''}</span>
               </div>
             {/each}
           </div>
@@ -287,7 +341,7 @@
         <div class="hw-head">
           <span class="hw-ico accent"><Monitor size={18} /></span>
           <div>
-            <span class="hw-kicker">CARTES GRAPHIQUES (GPU) & ENCODEURS</span>
+            <span class="hw-kicker">CARTES GRAPHIQUES (GPU), ÉCRAN &amp; ENCODEURS</span>
             <h2>{hw.gpus[0]?.name ?? 'Adaptateur graphique standard'}</h2>
           </div>
           {#if hw.gpus[0]?.temperatureC != null}
@@ -302,8 +356,11 @@
                 <strong>{g.name}</strong>
                 <div class="gpu-sub">
                   {g.vramGb ? `${g.vramGb} Go VRAM` : 'Mémoire partagée'}
+                  {g.vramUsedMb != null ? ` (${g.vramUsedMb} Mo utilisés)` : ''}
+                  {g.gpuLoadPercent != null ? ` · Charge ${g.gpuLoadPercent}%` : ''}
                   {g.driverVersion ? ` · Pilote ${g.driverVersion}` : ''}
-                  {g.resolution ? ` · ${g.resolution}` : ''}
+                  {g.driverDate ? ` (${g.driverDate})` : ''}
+                  {g.resolution ? ` · ${g.resolution}${g.refreshRateHz ? ` @${g.refreshRateHz} Hz` : ''}` : ''}
                 </div>
               </div>
               {#if g.temperatureC != null}
@@ -400,7 +457,62 @@
       </div>
     </section>
 
-    <!-- App Update & Uninstall Card (MSI / EXE aware) -->
+    <!-- Network Interfaces -->
+    {#if hw.networks && hw.networks.length > 0}
+      <section class="panel sec-block">
+        <div class="sec-head">
+          <div>
+            <h2><Network size={16} /> Cartes Réseau &amp; Connectivité</h2>
+            <p class="sec-note">Adresses locales et volume cumulé échangé depuis le démarrage.</p>
+          </div>
+        </div>
+        <div class="net-grid">
+          {#each hw.networks as net}
+            <div class="net-card">
+              <div class="disk-top">
+                <strong>{net.name}</strong>
+                <span class="font-mono net-mac">{net.macAddress}</span>
+              </div>
+              {#if net.ipAddresses.length > 0}
+                <div class="net-ips font-mono">{net.ipAddresses.slice(0, 3).join(' · ')}</div>
+              {/if}
+              <div class="disk-meta tabular-nums">
+                <span>↓ Reçu : <strong>{net.rxTotalMb} Mo</strong></span>
+                <span>↑ Envoyé : <strong>{net.txTotalMb} Mo</strong></span>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    <!-- Compatibility Audit (2015-2026+ PC Reference) -->
+    {#if hw.compatibility}
+      <section class="panel sec-block">
+        <div class="sec-head">
+          <div>
+            <h2><CheckCircle2 size={16} /> Compatibilité PC &amp; Parc 2016+</h2>
+            <p class="sec-note">{hw.compatibility.pc2016Verdict}</p>
+          </div>
+          <span class="badge {hw.compatibility.compatible ? 'badge-ready' : 'badge-missing'}">
+            {hw.compatibility.tierLabel}
+          </span>
+        </div>
+        <div class="compat-grid">
+          {#each hw.compatibility.checks as chk}
+            <div class="compat-card" class:warn={!chk.ok}>
+              <div class="compat-top">
+                <strong>{chk.label}</strong>
+                <span class="badge {chk.ok ? 'badge-ready' : 'badge-missing'}">{chk.ok ? 'OK' : 'Attention'}</span>
+              </div>
+              <span class="compat-detail">{chk.detail}</span>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    <!-- App Update & Uninstall Card (MSI / EXE / Fast Hotfix aware) -->
     <section class="panel sec-block">
       <div class="sec-head">
         <div>
@@ -493,13 +605,18 @@
                 </button>
               {/if}
               {#if upd.altAssetUrl && upd.altAssetName}
+                {@const isZipHotfix = upd.altAssetName.toLowerCase().endsWith('.zip')}
                 <button
                   type="button"
-                  class="btn btn-secondary btn-xs"
+                  class="btn {isZipHotfix && upd.updateAvailable ? 'btn-primary' : 'btn-secondary'} btn-xs"
                   disabled={updatingApp}
                   onclick={() => installUpdate(upd.altAssetUrl!, upd.altAssetName!, upd.altAssetSha256)}
                 >
-                  <Download size={13} /> {upd.altAssetName}
+                  {#if isZipHotfix}
+                    <Zap size={13} /> ⚡ Patch Hotfix Rapide ({(upd.altAssetSizeBytes / (1024 * 1024)).toFixed(1)} Mo)
+                  {:else}
+                    <Download size={13} /> {upd.altAssetName}
+                  {/if}
                 </button>
               {/if}
             </div>
@@ -822,5 +939,86 @@
     .spec-grid {
       grid-template-columns: 1fr;
     }
+  }
+
+  .core-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .core-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 6px;
+  }
+
+  .core-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 7px;
+    border-radius: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    font-size: 10.5px;
+    color: var(--text-secondary);
+  }
+
+  .core-bar-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bg-soft);
+    overflow: hidden;
+  }
+
+  .core-bar-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }
+
+  .net-grid,
+  .compat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+  }
+
+  .net-card,
+  .compat-card {
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .compat-card.warn {
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+
+  .compat-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+
+  .compat-detail,
+  .net-mac {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .net-ips {
+    font-size: 11.5px;
+    color: var(--text-primary);
+    word-break: break-all;
   }
 </style>

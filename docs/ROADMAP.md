@@ -139,6 +139,14 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.9.2 — Correctif Compression PDF, Hero Accueil, Télémétrie PC Étendue & Mode Hotfix Rapide *(Accompli)*
+- **Correctif `PdfWorkbench` ($effect `untrack`) & compression multi-PDF** : correction du ré-effacement réactif lors de la sélection d’un PDF dans *Compresser PDF* (le bouton *Valider et exécuter* s’active immédiatement et gère désormais 1 ou plusieurs PDF).
+- **Hero Page d’Accueil rééquilibré** : barre de recherche pleine largeur non écrasée + rangée dédiée d’accès rapides.
+- **Système & Matériel PC enrichi + Audit Compatibilité PC 2016+** : charge temps réel par thread CPU, caches L2/L3, fréquence max, Swap/mémoire virtuelle, format DIMM/SO-DIMM, Secure Boot / TPM / UEFI, batterie/secteur, charge & VRAM GPU en direct, taux d’affichage `Hz`, cartes réseau & trafic RX/TX, et bilan automatique de compatibilité (Windows 10/11 x64, CPU x86-64 SSE2 sans AVX2 requis, WebView2, repli CPU vidéo).
+- **Mode Hotfix Rapide** : script `pnpm hotfix -- <version> [-FullMsi] [-Publish]`, workflow `.github/workflows/hotfix.yml` et support du **Patch Hotfix Rapide (`.zip`)** dans l’updater natif (avec élévation auto si installé dans `Program Files`).
+
+---
+
 ## v0.9.1 — Compression PDF façon iLovePDF, Fusion & Assemblage Universel (1→10) *(Accompli)*
 - **Compression PDF hybride façon iLovePDF (`compress_pdf_smart` + `save_pdf_modern`)** :
   - **3 profils clairs** : *Hyper-compression* (72 DPI + N&B 1-bit + purge totale), *Compression recommandée* par défaut (150 DPI + déduplication SHA-256 + flux `/ObjStm` PDF 1.5) et *Basse compression* (240 DPI haute fidélité).

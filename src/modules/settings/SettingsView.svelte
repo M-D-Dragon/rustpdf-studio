@@ -445,13 +445,17 @@
                   </button>
                 {/if}
                 {#if upd.altAssetUrl && upd.altAssetName}
+                  {@const isZipHotfix = upd.altAssetName.toLowerCase().endsWith('.zip')}
                   <button
                     type="button"
-                    class="btn btn-secondary btn-xs"
+                    class="btn {isZipHotfix && upd.updateAvailable ? 'btn-primary' : 'btn-secondary'} btn-xs"
                     disabled={installingAppUpdate}
                     onclick={() => launchAppUpdate(upd.altAssetUrl!, upd.altAssetName!, upd.altAssetSha256)}
                   >
-                    <Download size={13} /> {upd.altAssetName}
+                    <Download size={13} />
+                    {isZipHotfix
+                      ? `⚡ Patch Hotfix Rapide (${(upd.altAssetSizeBytes / (1024 * 1024)).toFixed(1)} Mo)`
+                      : upd.altAssetName}
                   </button>
                 {/if}
                 {#if upd.installInfo?.canUninstall && !confirmUninstall}

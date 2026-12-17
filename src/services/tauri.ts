@@ -36,7 +36,11 @@ export interface CpuDetails {
   physicalCores: number;
   logicalThreads: number;
   frequencyMhz: number;
+  maxClockMhz: number | null;
+  l2CacheKb: number | null;
+  l3CacheMb: number | null;
   usagePercent: number;
+  perCoreUsage: number[];
   arch: string;
   socketOrCaption: string | null;
 }
@@ -45,9 +49,13 @@ export interface GpuDeviceInfo {
   name: string;
   vendor: string;
   vramGb: number | null;
+  vramUsedMb: number | null;
+  gpuLoadPercent: number | null;
   driverVersion: string | null;
+  driverDate: string | null;
   processor: string | null;
   resolution: string | null;
+  refreshRateHz: number | null;
   temperatureC: number | null;
 }
 
@@ -58,6 +66,9 @@ export interface MotherboardInfo {
   systemModel: string;
   biosVersion: string;
   biosDate: string;
+  bootMode: string;
+  secureBoot: boolean | null;
+  tpmPresent: boolean | null;
 }
 
 export interface MemoryModuleInfo {
@@ -66,6 +77,31 @@ export interface MemoryModuleInfo {
   capacityGb: number;
   speedMhz: number | null;
   memoryType: string;
+  formFactor: string | null;
+  partNumber: string | null;
+}
+
+export interface NetworkInterfaceInfo {
+  name: string;
+  ipAddresses: string[];
+  macAddress: string;
+  rxTotalMb: number;
+  txTotalMb: number;
+}
+
+export interface CompatibilityCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface CompatibilityReport {
+  compatible: boolean;
+  tierLabel: string;
+  webview2Version: string | null;
+  pc2016Verdict: string;
+  checks: CompatibilityCheck[];
 }
 
 export interface StorageVolumeInfo {
@@ -83,19 +119,29 @@ export interface StorageVolumeInfo {
 export interface SystemHardwareInfo {
   osName: string;
   osVersion: string;
+  osBuild: string;
   kernelVersion: string;
   hostname: string;
+  currentUser: string;
   uptimeSec: number;
+  processCount: number;
+  powerSource: string;
+  batteryPercent: number | null;
   cpu: CpuDetails;
   totalRamGb: number;
   usedRamGb: number;
   availableRamGb: number;
   ramUsedPercent: number;
+  totalSwapGb: number;
+  usedSwapGb: number;
+  swapUsedPercent: number;
   memoryModules: MemoryModuleInfo[];
   motherboard: MotherboardInfo;
   gpus: GpuDeviceInfo[];
   mediaEncoders: GpuMediaCapabilities;
   storage: StorageVolumeInfo[];
+  networks: NetworkInterfaceInfo[];
+  compatibility: CompatibilityReport;
   appInstall: AppInstallInfo;
   appVersion: string;
 }
@@ -228,6 +274,7 @@ export interface AppUpdateInfo {
   latestTag: string | null;
   latestName: string | null;
   isPrerelease: boolean;
+  isHotfix?: boolean;
   publishedAt: string | null;
   releaseNotes: string | null;
   releaseUrl: string | null;

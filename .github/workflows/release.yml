@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag de release (ex: v0.9.1)'
+        description: 'Tag de release (ex: v0.9.2)'
         required: true
-        default: 'v0.9.1'
+        default: 'v0.9.2'
         type: string
 
 permissions:
@@ -80,3 +80,4 @@ jobs:
             src-tauri/target/release/bundle/msi/*_x64_en-US.msi
             src-tauri/target/release/bundle/portable/*.zip
             src-tauri/target/release/bundle/SHA256SUMS.txt
+

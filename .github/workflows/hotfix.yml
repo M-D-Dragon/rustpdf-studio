@@ -1,0 +1,50 @@
+name: Hotfix Rapide
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version hotfix (ex: 0.9.1.1)'
+        required: true
+        type: string
+      notes:
+        description: 'Notes du correctif'
+        required: false
+        default: 'Correctif rapide applicable en 1 clic.'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  hotfix-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & Package Fast Hotfix Portable ZIP
+        shell: pwsh
+        run: |
+          .\scripts\hotfix.ps1 -Version "${{ inputs.version }}"
+
+      - name: Publish Hotfix Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: RustPDF Studio v${{ inputs.version }} (Hotfix)
+          prerelease: false
+          body: ${{ inputs.notes }}
+          files: |
+            src-tauri/target/release/bundle/portable/*.zip
+            src-tauri/target/release/bundle/SHA256SUMS.txt

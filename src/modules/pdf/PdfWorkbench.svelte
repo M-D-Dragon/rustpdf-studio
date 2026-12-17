@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { open, save } from '@tauri-apps/plugin-dialog';
   import { appStore } from '$lib/stores/app.svelte';
   import {
@@ -432,33 +433,81 @@
         }
         case 'pdf.compress': {
           const useReplace = replaceOriginal && canReplaceInPlace;
-          const out = useReplace
-            ? null
-            : await pickOutputFile(defaultCompressedName(files[0]), 'pdf');
-          if (!useReplace && !out) break;
-          const r = await api.pdfCompress(
-            files[0],
-            out,
-            useReplace,
-            pdfCompressLevel,
-            pdfCompressEngine
-          );
-          lastOutputPath = r.outputPath;
-          lastCompressReport = {
-            outputPath: r.outputPath,
-            originalBytes: r.originalBytes,
-            compressedBytes: r.compressedBytes,
-            savedPercent: r.savedPercent,
-            prunedObjects: r.prunedObjects,
-            optimizedImages: r.optimizedImages ?? 0,
-            dedupedObjects: r.dedupedObjects ?? 0,
-            monochromeConverted: r.monochromeConverted ?? 0,
-            engineUsed: r.engineUsed ?? 'Natif Rust + ObjStm',
-          };
-          resultText =
-            r.savedPercent > 0
-              ? `Votre PDF est désormais ${r.savedPercent}% plus petit (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)}) → ${r.outputPath}`
-              : `PDF optimisé (${fmtBytes(r.compressedBytes)} — taille minimale atteinte) → ${r.outputPath}`;
+          if (files.length === 1) {
+            const out = useReplace
+              ? null
+              : await pickOutputFile(defaultCompressedName(files[0]), 'pdf');
+            if (!useReplace && !out) break;
+            const r = await api.pdfCompress(
+              files[0],
+              out,
+              useReplace,
+              pdfCompressLevel,
+              pdfCompressEngine
+            );
+            lastOutputPath = r.outputPath;
+            lastCompressReport = {
+              outputPath: r.outputPath,
+              originalBytes: r.originalBytes,
+              compressedBytes: r.compressedBytes,
+              savedPercent: r.savedPercent,
+              prunedObjects: r.prunedObjects,
+              optimizedImages: r.optimizedImages ?? 0,
+              dedupedObjects: r.dedupedObjects ?? 0,
+              monochromeConverted: r.monochromeConverted ?? 0,
+              engineUsed: r.engineUsed ?? 'Natif Rust + ObjStm',
+            };
+            resultText =
+              r.savedPercent > 0
+                ? `Votre PDF est désormais ${r.savedPercent}% plus petit (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)}) → ${r.outputPath}`
+                : `PDF optimisé (${fmtBytes(r.compressedBytes)} — taille minimale atteinte) → ${r.outputPath}`;
+          } else {
+            const dir = useReplace ? null : await pickOutputDir();
+            if (!useReplace && !dir) break;
+            let origSum = 0;
+            let compSum = 0;
+            let prunedSum = 0;
+            let imgSum = 0;
+            let dedupSum = 0;
+            let bwSum = 0;
+            let lastOut = files[0];
+            let engineLabel = 'Hybride Auto';
+            for (const src of files) {
+              const out = useReplace ? null : `${dir}\\${defaultCompressedName(src)}`;
+              const r = await api.pdfCompress(
+                src,
+                out,
+                useReplace,
+                pdfCompressLevel,
+                pdfCompressEngine
+              );
+              origSum += r.originalBytes;
+              compSum += r.compressedBytes;
+              prunedSum += r.prunedObjects;
+              imgSum += r.optimizedImages ?? 0;
+              dedupSum += r.dedupedObjects ?? 0;
+              bwSum += r.monochromeConverted ?? 0;
+              lastOut = r.outputPath;
+              engineLabel = r.engineUsed ?? engineLabel;
+            }
+            const pct =
+              origSum > 0 && compSum < origSum
+                ? Math.round(((origSum - compSum) / origSum) * 1000) / 10
+                : 0;
+            lastOutputPath = dir ?? lastOut;
+            lastCompressReport = {
+              outputPath: lastOut,
+              originalBytes: origSum,
+              compressedBytes: compSum,
+              savedPercent: pct,
+              prunedObjects: prunedSum,
+              optimizedImages: imgSum,
+              dedupedObjects: dedupSum,
+              monochromeConverted: bwSum,
+              engineUsed: engineLabel,
+            };
+            resultText = `${files.length} PDF compressé(s) (${fmtBytes(origSum)} → ${fmtBytes(compSum)}, -${pct}%) → ${dir ?? 'remplacement sur place'}`;
+          }
           break;
         }
         case 'pdf.watermark': {
@@ -643,21 +692,26 @@
     }
   }
 
+  let prevToolId: string | undefined = undefined;
   $effect(() => {
-    void tool?.id;
-    const seeded = appStore.consumePendingToolFiles();
-    files = seeded && seeded.length > 0 ? seeded : [];
-    orderedItems = [];
-    customOutputName = '';
-    resultText = null;
-    lastOutputPath = null;
-    lastCompressReport = null;
-    previewText = null;
-    compareReport = null;
-    inspection = null;
-    if (files.length > 0) {
-      void onFilesChanged(files);
-    }
+    const id = tool?.id;
+    if (id === prevToolId) return;
+    prevToolId = id;
+    untrack(() => {
+      const seeded = appStore.consumePendingToolFiles();
+      files = seeded && seeded.length > 0 ? seeded : [];
+      orderedItems = [];
+      customOutputName = '';
+      resultText = null;
+      lastOutputPath = null;
+      lastCompressReport = null;
+      previewText = null;
+      compareReport = null;
+      inspection = null;
+      if (files.length > 0) {
+        void onFilesChanged(files);
+      }
+    });
   });
 </script>
 
@@ -698,11 +752,13 @@
       {:else}
         <FilePickerList
           bind:files
-          multiple={tool.id === 'pdf.compare'}
+          multiple={tool.id === 'pdf.compare' || tool.id === 'pdf.compress'}
           extensions={['pdf']}
           label={tool.id === 'pdf.compare'
             ? 'Sélectionner 2 PDF (PDF A puis PDF B)'
-            : 'Sélectionner un ou plusieurs PDF'}
+            : tool.id === 'pdf.compress'
+              ? 'Sélectionner un ou plusieurs PDF à compresser'
+              : 'Sélectionner un fichier PDF'}
           onchanged={onFilesChanged}
         />
       {/if}

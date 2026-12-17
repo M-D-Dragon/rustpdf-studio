@@ -81,18 +81,24 @@
             bind:value={localSearch}
             type="text"
             class="hero-search-input"
-            placeholder="Filtrer les outils (fusion, pdf, image, ffmpeg, latex...)"
+            placeholder="Filtrer les outils (compression, fusion 1-10, pdf, image, ffmpeg, latex...)"
           />
         </div>
-        <button type="button" class="btn btn-primary" onclick={() => appStore.navigate('all-tools')}>
+        <button type="button" class="btn btn-primary hero-cta" onclick={() => appStore.navigate('all-tools')}>
           {tr(appStore.language, 'fullCatalog')} <ArrowRight size={15} />
         </button>
-        <button type="button" class="quick-btn" onclick={() => appStore.openTool('storage.zip_extract')}>
-          <FolderArchive size={16} />
+      </div>
+      <div class="hero-quick-links">
+        <button type="button" class="hero-chip" onclick={() => appStore.openTool('merge.studio')}>
+          <Layers size={14} />
+          <span>Fusion & Assemblage (1→10)</span>
+        </button>
+        <button type="button" class="hero-chip" onclick={() => appStore.openTool('storage.zip_extract')}>
+          <FolderArchive size={14} />
           <span>Dézippeur Économe SSD</span>
         </button>
-        <button type="button" class="quick-btn" onclick={() => appStore.navigate('system')}>
-          <Cpu size={16} />
+        <button type="button" class="hero-chip" onclick={() => appStore.navigate('system')}>
+          <Cpu size={14} />
           <span>Système & Matériel PC</span>
         </button>
       </div>
@@ -316,12 +322,15 @@
 
   .hero-search-row {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 10px;
     margin-top: 4px;
   }
 
   .search-wrap {
-    flex: 1;
+    flex: 1 1 260px;
+    min-width: 220px;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -330,6 +339,42 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     color: var(--text-muted);
+  }
+
+  .hero-cta {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .hero-quick-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .hero-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: border-color var(--transition-fast), background var(--transition-fast);
+  }
+  .hero-chip:hover {
+    border-color: var(--accent);
+    background: var(--bg-card-hover);
+  }
+
+  @media (max-width: 980px) {
+    .hero-grid {
+      grid-template-columns: 1fr;
+    }
   }
 
   .hero-search-input {
