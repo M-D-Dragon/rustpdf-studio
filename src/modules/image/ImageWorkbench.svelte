@@ -3,6 +3,9 @@
   import { appStore } from '$lib/stores/app.svelte';
   import { api, formatBackendError, type ImageComparePreview, type ImageEstimate } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
+  import VisualOrderOrganizer, {
+    type OrganizedMediaItem,
+  } from '$lib/components/VisualOrderOrganizer.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
@@ -40,6 +43,9 @@
   let sharpen = $state(0);
 
   // Collage state
+  let collageItems = $state<OrganizedMediaItem[]>([]);
+  let collageLayout = $state<'grid' | 'vertical' | 'horizontal'>('grid');
+  let collageOutputName = $state('collage.png');
   let columns = $state(3);
   let cellWidth = $state(420);
   let spacingPx = $state(16);
@@ -95,6 +101,7 @@
   $effect(() => {
     void tool?.id;
     files = [];
+    collageItems = [];
     resultText = null;
     lastOutputPath = null;
     ocrResult = null;
@@ -235,14 +242,25 @@
           ? `Image remplacée directement (${info.width}×${info.height} px, ${fmtBytes(info.outputBytes)}) → ${info.outputPath}`
           : `${info.width}×${info.height} px (${fmtBytes(info.outputBytes)}) → ${info.outputPath}`;
       } else if (tool.id === 'image.collage') {
+        const defName = collageOutputName.trim() || 'collage.png';
         const out = await save({
-          defaultPath: 'collage.png',
+          defaultPath: defName,
           filters: [{ name: 'Image', extensions: ['png', 'jpg', 'webp'] }],
         });
         if (!out) return;
-        const info = await api.imageCollage(files, out, columns, cellWidth, spacingPx, [19, 22, 29]);
+        const rots = collageItems.map((it) => it.rotateDeg);
+        const info = await api.imageCollage(
+          files,
+          out,
+          columns,
+          cellWidth,
+          spacingPx,
+          [19, 22, 29],
+          collageLayout,
+          rots
+        );
         lastOutputPath = info.outputPath;
-        resultText = `Collage ${info.width}×${info.height} px → ${info.outputPath}`;
+        resultText = `Fusion / Collage ${info.width}×${info.height} px → ${info.outputPath}`;
       } else if (tool.id === 'image.remove_bg') {
         let out: string | null = null;
         if (!useReplace) {
@@ -293,12 +311,28 @@
     <ToolGuideBanner toolId={tool.id} />
 
     <div class="panel wb-card">
-      <FilePickerList
-        bind:files
-        multiple={tool.id === 'image.collage'}
-        extensions={['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff']}
-        label={tool.id === 'image.collage' ? 'Glissez plusieurs images pour votre grille' : 'Glissez votre image'}
-      />
+      {#if tool.id === 'image.collage'}
+        <VisualOrderOrganizer
+          mode="image"
+          bind:files
+          bind:items={collageItems}
+          extensions={['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff']}
+          label="Glissez vos images (1–10+) pour les ordonner et prévisualiser l’assemblage"
+          pageMode="collage"
+          {collageLayout}
+          collageColumns={columns}
+          collageSpacing={spacingPx}
+          allowLabelEdit={false}
+          allowRotate={true}
+        />
+      {:else}
+        <FilePickerList
+          bind:files
+          multiple={false}
+          extensions={['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff']}
+          label="Glissez votre image"
+        />
+      {/if}
 
       {#if tool.id === 'image.convert' || tool.id === 'image.transform'}
         <PresetChips
@@ -393,7 +427,21 @@
 
       {#if tool.id === 'image.collage'}
         <div class="opt-grid">
-          <label class="field"><span>Colonnes</span><input class="input tabular-nums" type="number" min="1" max="10" bind:value={columns} /></label>
+          <label class="field">
+            <span>Nom du fichier fusionné</span>
+            <input class="input" type="text" placeholder="collage.png" bind:value={collageOutputName} />
+          </label>
+          <label class="field">
+            <span>Disposition de fusion</span>
+            <select class="select" bind:value={collageLayout}>
+              <option value="grid">Grille / Mosaïque</option>
+              <option value="vertical">Fusion verticale (empilée)</option>
+              <option value="horizontal">Fusion horizontale (côte à côte)</option>
+            </select>
+          </label>
+          {#if collageLayout === 'grid'}
+            <label class="field"><span>Colonnes</span><input class="input tabular-nums" type="number" min="1" max="10" bind:value={columns} /></label>
+          {/if}
           <label class="field"><span>Largeur cellule (px)</span><input class="input tabular-nums" type="number" min="100" max="1600" bind:value={cellWidth} /></label>
           <label class="field"><span>Espacement (px)</span><input class="input tabular-nums" type="number" min="0" max="100" bind:value={spacingPx} /></label>
         </div>

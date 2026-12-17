@@ -310,6 +310,7 @@ export interface CompressReport {
   optimizedImages?: number;
   dedupedObjects?: number;
   monochromeConverted?: number;
+  engineUsed?: string;
 }
 
 export interface PdfSpaceCategory {
@@ -445,6 +446,18 @@ export interface ImageOutputInfo {
   outputBytes: number;
   width: number;
   height: number;
+}
+
+export interface ImageThumbnailInfo {
+  path: string;
+  width: number;
+  height: number;
+  dataUrl: string;
+}
+
+export interface ImagePageConfig {
+  rotateDeg?: number | null;
+  label?: string | null;
 }
 
 export interface ImageComparePreview {
@@ -763,8 +776,9 @@ export const api = {
     input: string,
     outputPath: string | null,
     replaceOriginal = false,
-    level: 'light' | 'balanced' | 'strong' | 'ultra' = 'balanced'
-  ) => invoke<CompressReport>('pdf_compress', { input, outputPath, replaceOriginal, level }),
+    level: 'low' | 'recommended' | 'extreme' | 'light' | 'balanced' | 'strong' | 'ultra' = 'recommended',
+    engine: 'auto' | 'native' | 'ghostscript' = 'auto'
+  ) => invoke<CompressReport>('pdf_compress', { input, outputPath, replaceOriginal, level, engine }),
   pdfAuditSpace: (input: string) => invoke<PdfSpaceAuditReport>('pdf_audit_space', { input }),
   pdfAuditRedactions: (input: string) =>
     invoke<FauxRedactionReport>('pdf_audit_redactions', { input }),
@@ -869,7 +883,8 @@ export const api = {
     outputPath: string | null,
     pageMode: string,
     marginPt: number,
-    replaceOriginal = false
+    replaceOriginal = false,
+    itemConfigs?: ImagePageConfig[]
   ) =>
     invoke<PdfFileResult>('images_to_pdf', {
       inputs,
@@ -877,6 +892,7 @@ export const api = {
       replaceOriginal,
       pageMode,
       marginPt,
+      itemConfigs,
     }),
 
   // Phase 3: Image commands
@@ -900,6 +916,8 @@ export const api = {
     }),
   imagePreviewCompare: (input: string, options: ImageTransformOptions) =>
     invoke<ImageComparePreview>('image_preview_compare', { input, options }),
+  imageThumbnails: (inputs: string[], maxPx = 240) =>
+    invoke<ImageThumbnailInfo[]>('image_thumbnails', { inputs, maxPx }),
   imageProcess: (
     input: string,
     outputPath: string | null,
@@ -912,12 +930,14 @@ export const api = {
     columns: number,
     cellWidth: number,
     spacingPx: number,
-    bgRgb: [number, number, number]
+    bgRgb: [number, number, number],
+    layout?: 'grid' | 'vertical' | 'horizontal',
+    rotations?: number[]
   ) =>
     invoke<ImageOutputInfo>('image_collage', {
       inputs,
       outputPath,
-      options: { columns, cellWidth, spacingPx, bgRgb },
+      options: { columns, cellWidth, spacingPx, bgRgb, layout, rotations },
     }),
   imageRemoveBg: (
     input: string,

@@ -1,4 +1,4 @@
-use super::{parse_page_spec, save_pdf};
+use super::{append_page_content, ensure_helvetica_font, parse_page_spec, save_pdf};
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
 use hayro::hayro_interpret::InterpreterSettings;
@@ -7,7 +7,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use image::{ImageFormat, RgbaImage};
 use lopdf::{dictionary, Document, Object, Stream};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -146,23 +146,43 @@ where
     Ok(outputs)
 }
 
-/// Converts any decoded image format (JPEG, PNG, WebP, TIFF, BMP) into a `lopdf` image XObject.
-fn image_bytes_to_xobject(path: &Path, raw: Vec<u8>) -> AppResult<(Stream, f32, f32)> {
-    let dyn_img = image::load_from_memory(&raw)
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagePageConfig {
+    pub rotate_deg: Option<u16>,
+    pub label: Option<String>,
+}
+
+/// Encodes an image (JPEG, PNG, WebP, TIFF, BMP) into a `lopdf` XObject, applying rotation when requested.
+fn image_bytes_to_xobject(
+    path: &Path,
+    raw: Vec<u8>,
+    rotate_deg: u16,
+) -> AppResult<(Stream, f32, f32)> {
+    let mut dyn_img = image::load_from_memory(&raw)
         .map_err(|e| AppError::Processing(format!("image illisible ({}) : {e}", path.display())))?;
+    let norm_rot = rotate_deg % 360;
+    if norm_rot != 0 {
+        dyn_img = match norm_rot {
+            90 => dyn_img.rotate90(),
+            180 => dyn_img.rotate180(),
+            270 => dyn_img.rotate270(),
+            _ => dyn_img,
+        };
+    }
     let img_w = dyn_img.width() as f32;
     let img_h = dyn_img.height() as f32;
 
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let direct_ok = matches!(ext.as_str(), "jpg" | "jpeg" | "png");
-    if direct_ok {
-        if let Ok(stream) = lopdf::xobject::image_from(raw) {
-            return Ok((stream, img_w, img_h));
+    if norm_rot == 0 {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+            if let Ok(stream) = lopdf::xobject::image_from(raw) {
+                return Ok((stream, img_w, img_h));
+            }
         }
     }
 
@@ -175,9 +195,34 @@ fn image_bytes_to_xobject(path: &Path, raw: Vec<u8>) -> AppResult<(Stream, f32, 
     Ok((stream, img_w, img_h))
 }
 
-/// Builds a multi-page PDF from a list of image files (`a4`, `letter`, or `fit`).
-pub fn images_to_pdf<F>(
+fn winansi_pdf_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        let code: u8 = match ch {
+            '€' => 0x80,
+            '’' | '‘' => b'\'',
+            '“' | '”' => b'"',
+            '–' | '—' => b'-',
+            '•' => 0x95,
+            '\u{00A0}' => b' ',
+            c if (c as u32) <= 0xFF => c as u8,
+            _ => b'?',
+        };
+        match code {
+            b'\\' => out.push_str("\\\\"),
+            b'(' => out.push_str("\\("),
+            b')' => out.push_str("\\)"),
+            0x20..=0x7E => out.push(code as char),
+            b => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out
+}
+
+/// Builds a multi-page PDF from ordered images (`a4`, `letter`, or `fit`), supporting rotation and per-page titles.
+pub fn images_to_pdf_configured<F>(
     inputs: &[PathBuf],
+    configs: &[ImagePageConfig],
     output_path: &Path,
     page_mode: &str,
     margin_pt: f32,
@@ -201,24 +246,32 @@ where
             return Err(AppError::Cancelled);
         }
 
-        let bytes = std::fs::read(path)?;
-        let (img_stream, img_w, img_h) = image_bytes_to_xobject(path, bytes)?;
+        let cfg = configs.get(idx);
+        let rotate_deg = cfg.and_then(|c| c.rotate_deg).unwrap_or(0);
+        let label = cfg
+            .and_then(|c| c.label.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
+        let bytes = std::fs::read(path)?;
+        let (img_stream, img_w, img_h) = image_bytes_to_xobject(path, bytes, rotate_deg)?;
+
+        let title_reserve = if label.is_some() { 26.0f32 } else { 0.0f32 };
         let (page_w, page_h) = match page_mode {
             "a4" => (595.28f32, 841.89f32),
             "letter" => (612.0f32, 792.0f32),
-            _ => (img_w + margin * 2.0, img_h + margin * 2.0),
+            _ => (img_w + margin * 2.0, img_h + margin * 2.0 + title_reserve),
         };
 
         let avail_w = (page_w - margin * 2.0).max(20.0);
-        let avail_h = (page_h - margin * 2.0).max(20.0);
+        let avail_h = (page_h - margin * 2.0 - title_reserve).max(20.0);
         let scale = (avail_w / img_w)
             .min(avail_h / img_h)
             .min(if page_mode == "fit" { 1.0 } else { f32::MAX });
         let draw_w = img_w * scale;
         let draw_h = img_h * scale;
         let draw_x = (page_w - draw_w) * 0.5;
-        let draw_y = (page_h - draw_h) * 0.5;
+        let draw_y = margin + (avail_h - draw_h) * 0.5;
 
         let content_id = doc.add_object(Stream::new(dictionary! {}, Vec::new()));
         let page_id = doc.add_object(dictionary! {
@@ -230,6 +283,17 @@ where
 
         doc.insert_image(page_id, img_stream, (draw_x, draw_y), (draw_w, draw_h))
             .map_err(|e| AppError::Processing(format!("insertion image PDF échouée : {e}")))?;
+
+        if let Some(title) = label {
+            ensure_helvetica_font(&mut doc, page_id, b"F1")?;
+            let safe = winansi_pdf_literal(title);
+            let title_x = margin.max(18.0);
+            let title_y = page_h - margin.max(16.0) - 12.0;
+            let op = format!(
+                "BT /F1 11.5 Tf 0.14 0.16 0.22 rg {title_x:.1} {title_y:.1} Td ({safe}) Tj ET\n"
+            );
+            append_page_content(&mut doc, page_id, op.into_bytes())?;
+        }
 
         kids.push(Object::Reference(page_id));
         let pct = (((idx + 1) * 90) / inputs.len()) as u8;
@@ -253,6 +317,29 @@ where
     on_progress(95, "Écriture du PDF final...".into());
     let size = save_pdf(&mut doc, output_path)?;
     Ok((size, inputs.len() as u32))
+}
+
+/// Builds a multi-page PDF from a list of image files (`a4`, `letter`, or `fit`).
+pub fn images_to_pdf<F>(
+    inputs: &[PathBuf],
+    output_path: &Path,
+    page_mode: &str,
+    margin_pt: f32,
+    cancel: &CancelToken,
+    on_progress: F,
+) -> AppResult<(u64, u32)>
+where
+    F: FnMut(u8, String),
+{
+    images_to_pdf_configured(
+        inputs,
+        &[],
+        output_path,
+        page_mode,
+        margin_pt,
+        cancel,
+        on_progress,
+    )
 }
 
 /// Renders a single PDF page to a `data:image/png;base64,...` URI in memory using `hayro`.

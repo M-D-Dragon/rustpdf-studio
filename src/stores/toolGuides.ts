@@ -148,6 +148,15 @@ export const toolGuides: Record<string, ToolGuide> = {
   },
 
   // PDF
+  'merge.studio': {
+    what: 'Studio visuel d’organisation et de fusion multi-médias (Images → PDF, Fusion d’images verticale/horizontale/grille, Fusion PDF, Fusion Vidéo et Audio).',
+    steps: [
+      'Choisissez le type de fusion (ex : Images → PDF 1–10) puis glissez tous vos fichiers.',
+      'Cliquez sur « Trier 1 → 10 » ou glissez les cartes pour définir l’ordre, pivotez (+90°) et donnez un nom/titre à chaque page.',
+      'Vérifiez l’Aperçu 1ère Page à droite, nommez le fichier final et cliquez sur Créer / Fusionner.',
+    ],
+    tips: ['Le tri naturel 1 → 10 garantit que « 2.png » passe toujours avant « 10.png ».'],
+  },
   'pdf.convert': {
     what: 'Point d’entrée universel regroupant toutes les conversions bidirectionnelles PDF ↔ Images (JPEG, PNG, WebP, TIFF, BMP, SVG), Bureautique (Word, Excel, PowerPoint, CSV), Web/Ebook (HTML, EPUB, RTF, JSON, Markdown, TXT) et Archivage (PDF/A).',
     steps: [

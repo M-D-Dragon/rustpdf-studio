@@ -139,6 +139,19 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
 
 ---
 
+## v0.9.1 — Compression PDF façon iLovePDF, Fusion & Assemblage Universel (1→10) *(Accompli)*
+- **Compression PDF hybride façon iLovePDF (`compress_pdf_smart` + `save_pdf_modern`)** :
+  - **3 profils clairs** : *Hyper-compression* (72 DPI + N&B 1-bit + purge totale), *Compression recommandée* par défaut (150 DPI + déduplication SHA-256 + flux `/ObjStm` PDF 1.5) et *Basse compression* (240 DPI haute fidélité).
+  - **Moteur hybride sans gonflement** : combine l’optimiseur natif Rust (incluant décodage `DeviceCMYK` / `CalRGB` / `CalGray` et `/ObjStm`) avec Ghostscript (`-dPDFSETTINGS=/screen | /ebook | /printer`, sous-ensembles de polices et rééchantillonnage bicubique), puis sélectionne automatiquement le fichier valide le plus léger.
+  - **Bilan circulaire `% ÉCONOMISÉS` & enchaînement rapide** : jauge SVG animée (*« Votre PDF est désormais XX% plus petit ! »*, poids Avant → Après, moteur retenu) et boutons **« Continuer avec ce PDF vers… »** (*Fusionner*, *Diviser*, *Filigrane*, *Protéger AES*, *Censurer*, *Convertir*).
+- **Nouvel atelier « Fusion & Assemblage (`merge.studio`) »** : point unifié pour **Images → PDF**, **Fusion d’Images** (Verticale, Horizontale, Grille), **Fusion PDF**, **Fusion Vidéo** et **Fusion Audio** avec nom de fichier de sortie personnalisable.
+- **Organiseur visuel interactif (`VisualOrderOrganizer`)** :
+  - Miniatures haute netteté (`image_thumbnails` pour PNG/JPEG/WebP/TIFF/BMP et `pdf_preview_page` pour PDF), glisser-déposer direct, promotion en `Page 1` en 1 clic, rotation `+90°` par image et nom/titre personnalisé par page (`images_to_pdf_configured`).
+  - **Tri naturel `1 → 10` (`Intl.Collator`)** automatique ou à la demande pour éviter le mélange `1, 10, 2`.
+  - **Aperçu interactif de la 1ère Page** (et navigation Page 1..N) reproduisant en direct la feuille A4 / US Letter / Ajusté, les marges, les rotations, les titres et la disposition d’assemblage d’images avant exportation.
+
+---
+
 ## v1.0.0 — Consolidation Multi-OS & Distribution *(Prochaine étape)*
 - **Tests E2E WebDriver Tauri** automatisés sur l’interface complète.
 - **Packaging multi-plateforme** : `.dmg` (macOS Universal) et `.AppImage` / `.deb` (Linux) via CI reproductible.

@@ -1,9 +1,9 @@
 use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::image::{
-    build_collage, estimate_image, preview_image_compare, process_image, remove_background_chroma,
-    run_ocr, CollageOptions, ImageComparePreview, ImageEstimate, ImageOutputInfo,
-    ImageTransformOptions,
+    build_collage, estimate_image, generate_image_thumbnails, preview_image_compare, process_image,
+    remove_background_chroma, run_ocr, CollageOptions, ImageComparePreview, ImageEstimate,
+    ImageOutputInfo, ImageThumbnailInfo, ImageTransformOptions,
 };
 use crate::security::PathValidator;
 use crate::services::AppState;
@@ -312,6 +312,28 @@ pub async fn image_preview_compare(
     )?;
     let tmp = PathBuf::from(&settings.temp_dir);
     tokio::task::spawn_blocking(move || preview_image_compare(&in_path, &options, &tmp))
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn image_thumbnails(
+    inputs: Vec<String>,
+    max_px: Option<u32>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ImageThumbnailInfo>> {
+    let settings = state.current_settings();
+    let mut validated = Vec::with_capacity(inputs.len());
+    for raw in &inputs {
+        let p = PathValidator::validate_existing_file(raw, settings.max_file_size_mb)?;
+        PathValidator::check_extension(
+            &p,
+            &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
+        )?;
+        validated.push(p);
+    }
+    let side = max_px.unwrap_or(240);
+    tokio::task::spawn_blocking(move || generate_image_thumbnails(&validated, side))
         .await
         .map_err(|e| AppError::Processing(e.to_string()))?
 }

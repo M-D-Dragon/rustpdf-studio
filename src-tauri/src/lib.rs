@@ -92,6 +92,7 @@ pub fn run() {
             commands::pdf::pdf_sign,
             commands::image::image_estimate,
             commands::image::image_preview_compare,
+            commands::image::image_thumbnails,
             commands::image::image_process,
             commands::image::image_collage,
             commands::image::image_remove_bg,

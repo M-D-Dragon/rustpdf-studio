@@ -7,6 +7,7 @@ export type LazyViewLoader = () => Promise<{ default: Component<any> }>;
  */
 const pdfLoader: LazyViewLoader = () => import('$lib/modules/pdf/PdfWorkbench.svelte');
 const pdfConvertLoader: LazyViewLoader = () => import('$lib/modules/pdf/PdfConverterWorkbench.svelte');
+const mergeStudioLoader: LazyViewLoader = () => import('$lib/modules/merge/MergeStudioWorkbench.svelte');
 const imageLoader: LazyViewLoader = () => import('$lib/modules/image/ImageWorkbench.svelte');
 const mediaLoader: LazyViewLoader = () => import('$lib/modules/media/MediaWorkbench.svelte');
 const officeLoader: LazyViewLoader = () => import('$lib/modules/office/OfficeWorkbench.svelte');
@@ -14,6 +15,7 @@ const archiveLoader: LazyViewLoader = () => import('$lib/modules/archive/Archive
 
 const toolViewLoaders: Record<string, LazyViewLoader> = {
   // PDF separated workbenches
+  'merge.studio': mergeStudioLoader,
   'pdf.convert': pdfConvertLoader,
   'pdf.merge': pdfLoader,
   'pdf.split': pdfLoader,

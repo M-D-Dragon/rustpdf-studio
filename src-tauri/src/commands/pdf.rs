@@ -8,7 +8,7 @@ use crate::modules::pdf::inspect::{
     export_pdf_text, extract_pdf_images, inspect_pdf, update_metadata, PdfInspection, PdfMetadata,
 };
 use crate::modules::pdf::ops::{
-    compress_pdf_with_level, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf_with_permissions,
+    compress_pdf_smart, estimate_pdf, merge_pdfs, organize_pdf, protect_pdf_with_permissions,
     redact_pdf, sign_pdf, split_pdf, stamp_pdf, unlock_pdf, CompressReport, PdfEstimate,
     RedactReport, SignOptions, StampOptions,
 };
@@ -330,6 +330,7 @@ pub async fn pdf_compress(
     output_path: Option<String>,
     replace_original: Option<bool>,
     level: Option<String>,
+    engine: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<CompressReport> {
@@ -348,22 +349,31 @@ pub async fn pdf_compress(
     let jobs_ref = jobs.clone();
     let in_clone = in_path.clone();
     let work_clone = work_out.clone();
-    let level_clean = level.unwrap_or_else(|| "balanced".into());
+    let level_clean = level.unwrap_or_else(|| "recommended".into());
+    let engine_clean = engine.unwrap_or_else(|| "auto".into());
+    let settings_clone = settings.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        compress_pdf_with_level(&in_clone, &work_clone, &level_clean, |pct, msg| {
-            jobs_ref.update_progress(
-                Some(&app_clone),
-                &job_id,
-                JobUpdate {
-                    status: JobStatus::Running,
-                    progress: pct,
-                    message: msg,
-                    output_path: None,
-                    error_message: None,
-                },
-            );
-        })
+        compress_pdf_smart(
+            &in_clone,
+            &work_clone,
+            &level_clean,
+            &engine_clean,
+            &settings_clone,
+            |pct, msg| {
+                jobs_ref.update_progress(
+                    Some(&app_clone),
+                    &job_id,
+                    JobUpdate {
+                        status: JobStatus::Running,
+                        progress: pct,
+                        message: msg,
+                        output_path: None,
+                        error_message: None,
+                    },
+                );
+            },
+        )
     })
     .await
     .map_err(|e| AppError::Processing(e.to_string()))?;
@@ -1009,12 +1019,14 @@ pub async fn pdf_preview_page(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn images_to_pdf(
     inputs: Vec<String>,
     output_path: Option<String>,
     replace_original: Option<bool>,
     page_mode: String,
     margin_pt: f32,
+    item_configs: Option<Vec<convert::ImagePageConfig>>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<PdfFileResult> {
@@ -1056,10 +1068,12 @@ pub async fn images_to_pdf(
     let job_id = job.id.clone();
     let jobs_ref = jobs.clone();
     let out_clone = work_out.clone();
+    let cfgs = item_configs.unwrap_or_default();
 
     let res = tokio::task::spawn_blocking(move || {
-        convert::images_to_pdf(
+        convert::images_to_pdf_configured(
             &validated,
+            &cfgs,
             &out_clone,
             &page_mode,
             margin_pt,

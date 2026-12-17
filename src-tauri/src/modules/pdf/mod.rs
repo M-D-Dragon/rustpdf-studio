@@ -70,6 +70,27 @@ pub fn save_pdf(doc: &mut Document, path: &Path) -> AppResult<u64> {
     Ok(std::fs::metadata(path)?.len())
 }
 
+/// Saves unencrypted PDF with PDF 1.5 compressed Object Streams (`/ObjStm`) + XRef streams (`save_modern`),
+/// falling back cleanly to classic save when needed.
+pub fn save_pdf_modern(doc: &mut Document, path: &Path) -> AppResult<u64> {
+    if doc.is_encrypted() {
+        return save_pdf(doc, path);
+    }
+    let ok = {
+        let file = std::fs::File::create(path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        doc.save_modern(&mut writer).is_ok()
+    };
+    if ok {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > 0 {
+                return Ok(meta.len());
+            }
+        }
+    }
+    save_pdf(doc, path)
+}
+
 /// Reads the effective `[x0, y0, x1, y1]` box (CropBox fallback MediaBox) for a page.
 pub fn get_page_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
     let mut current = Some(page_id);
@@ -394,6 +415,34 @@ mod tests {
         assert!(rep_bw.deduped_objects >= 1 || rep_bw.monochrome_converted >= 1);
         assert!(rep_bw.compressed_bytes < std::fs::metadata(&dup_bw_pdf).unwrap().len());
 
+        // 4d. Smart iLovePDF-style compression (recommended & extreme + ObjStm PDF 1.5)
+        let smart_rec = ws.child("smart_recommended.pdf");
+        let default_settings = crate::config::AppSettings::default_with_dirs(ws.path());
+        let rep_rec = super::ops::compress_pdf_smart(
+            &heavy_pdf,
+            &smart_rec,
+            "recommended",
+            "native",
+            &default_settings,
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(rep_rec.compressed_bytes < heavy_in_bytes);
+        assert!(!rep_rec.engine_used.is_empty());
+
+        let smart_ext = ws.child("smart_extreme.pdf");
+        let rep_ext = super::ops::compress_pdf_smart(
+            &heavy_pdf,
+            &smart_ext,
+            "extreme",
+            "auto",
+            &default_settings,
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(rep_ext.compressed_bytes < heavy_in_bytes);
+        assert!(!load_pdf(&smart_ext).unwrap().get_pages().is_empty());
+
         // Faux redaction detection: draw black box over existing page text without removing text
         let faux_pdf = ws.child("faux_redact.pdf");
         let mut fdoc = create_sample_pdf(&["SecretConfidentiel123"]);
@@ -467,6 +516,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(multi_pages, 4);
+
+        let labeled_pdf = ws.child("labeled_rot.pdf");
+        let cfgs = vec![convert::ImagePageConfig {
+            rotate_deg: Some(90),
+            label: Some("Page 1 — Photo éditée".into()),
+        }];
+        let (_, lbl_pages) = convert::images_to_pdf_configured(
+            &[img_dir.join("merged_p001.png")],
+            &cfgs,
+            &labeled_pdf,
+            "a4",
+            20.0,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(lbl_pages, 1);
+        assert!(load_pdf(&labeled_pdf)
+            .unwrap()
+            .extract_text(&[1])
+            .unwrap_or_default()
+            .contains("Page 1"));
 
         let json_out = ws.child("out.json");
         let (_, json_pv) = export_pdf_text(&merged, &json_out, "json", "all").unwrap();

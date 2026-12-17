@@ -405,6 +405,19 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         // ---- PDF (cartes dédiées) ----
         desc(DescSpec {
+            id: "merge.studio",
+            name: "Fusion & Assemblage (1→10 + Aperçu)",
+            description:
+                "Organisez 1 à 10+ images, PDF, vidéos ou pistes audio par glisser-déposer (tri 1→10, rotation, noms par page, aperçu Page 1) puis fusionnez ou exportez en PDF.",
+            category: Pdf,
+            icon: "Combine",
+            dependencies: &["lopdf + image + hayro + FFmpeg"],
+            backend_commands: &["images_to_pdf", "pdf_merge", "image_collage", "video_merge", "audio_process"],
+            availability: Ready,
+            availability_note: None,
+            featured: true,
+        }),
+        desc(DescSpec {
             id: "pdf.convert",
             name: "Convertisseur Universel PDF (Tout ↔ PDF)",
             description:
@@ -630,12 +643,12 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         }),
         desc(DescSpec {
             id: "image.collage",
-            name: "Collage & Grille",
-            description: "Assemblez plusieurs visuels en planche contact ou mosaïque.",
+            name: "Fusion & Collage d'Images",
+            description: "Assemblez vos images en grille, colonne verticale ou ligne horizontale avec tri 1→10 et aperçu.",
             category: Image,
             icon: "LayoutGrid",
             dependencies: &["image (natif Rust)"],
-            backend_commands: &["image_collage"],
+            backend_commands: &["image_collage", "image_thumbnails"],
             availability: Ready,
             availability_note: None,
             featured: false,

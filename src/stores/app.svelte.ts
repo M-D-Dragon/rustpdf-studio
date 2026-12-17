@@ -52,6 +52,7 @@ class AppStore {
   toasts = $state<ToastMessage[]>([]);
   bootstrapped = $state(false);
   loadingTool = $state(false);
+  pendingToolFiles = $state<string[] | null>(null);
 
   private unlistenJobs: (() => void) | null = null;
 
@@ -139,6 +140,17 @@ class AppStore {
     } finally {
       this.loadingTool = false;
     }
+  }
+
+  async openToolWithFiles(toolId: string, filePaths: string[]) {
+    this.pendingToolFiles = [...filePaths];
+    await this.openTool(toolId);
+  }
+
+  consumePendingToolFiles(): string[] | null {
+    const f = this.pendingToolFiles;
+    this.pendingToolFiles = null;
+    return f;
   }
 
   async closeTool() {

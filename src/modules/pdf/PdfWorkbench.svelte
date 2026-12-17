@@ -12,11 +12,13 @@
     type PdfSpaceAuditReport,
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
+  import VisualOrderOrganizer, {
+    type OrganizedMediaItem,
+  } from '$lib/components/VisualOrderOrganizer.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
   import SizeDeltaBanner from '$lib/components/SizeDeltaBanner.svelte';
-  import PresetChips, { type PresetOption } from '$lib/components/PresetChips.svelte';
   import {
     ArrowLeft,
     Play,
@@ -29,6 +31,8 @@
 
   let tool = $derived(appStore.activeToolDescriptor);
   let files = $state<string[]>([]);
+  let orderedItems = $state<OrganizedMediaItem[]>([]);
+  let customOutputName = $state('');
   let busy = $state(false);
   let resultText = $state<string | null>(null);
   let lastOutputPath = $state<string | null>(null);
@@ -37,14 +41,18 @@
   let replaceOriginal = $state(false);
   let estimate = $state<PdfEstimate | null>(null);
   let lastCompressReport = $state<{
+    outputPath: string;
     originalBytes: number;
     compressedBytes: number;
+    savedPercent: number;
     prunedObjects: number;
     optimizedImages: number;
     dedupedObjects: number;
     monochromeConverted: number;
+    engineUsed: string;
   } | null>(null);
-  let pdfCompressLevel = $state<'light' | 'balanced' | 'strong' | 'ultra'>('balanced');
+  let pdfCompressLevel = $state<'recommended' | 'extreme' | 'low'>('recommended');
+  let pdfCompressEngine = $state<'auto' | 'native' | 'ghostscript'>('auto');
   let spaceAudit = $state<PdfSpaceAuditReport | null>(null);
   let fauxRedactionAudit = $state<FauxRedactionReport | null>(null);
 
@@ -58,12 +66,55 @@
     overhead: '#64748b',
   };
 
-  const pdfCompressPresets: PresetOption[] = [
-    { id: 'light', label: 'Léger · Rapide', hint: 'Purge orphelins & compression Flate' },
-    { id: 'balanced', label: 'Équilibré (PdfCraft Std)', hint: '150 DPI bicubic + déduplication SHA-256' },
-    { id: 'strong', label: 'Fort · Web', hint: '96 DPI + N&B 1-bit + purge vignettes' },
-    { id: 'ultra', label: 'Ultra Mobile · Max', hint: '78 DPI + N&B 1-bit + nettoyage total' },
+  interface CompressModeCard {
+    id: 'extreme' | 'recommended' | 'low';
+    title: string;
+    badge: string;
+    subtitle: string;
+    spec: string;
+  }
+
+  const iloveCompressModes: CompressModeCard[] = [
+    {
+      id: 'extreme',
+      title: 'Hyper-compression',
+      badge: 'Taille min.',
+      subtitle: 'Moins de qualité, haute compression',
+      spec: '72 DPI · N&B 1-bit · Purge complète',
+    },
+    {
+      id: 'recommended',
+      title: 'Compression recommandée',
+      badge: 'Défaut iLovePDF',
+      subtitle: 'Bonne qualité, bonne compression',
+      spec: '150 DPI · Déduplication SHA-256 · ObjStm',
+    },
+    {
+      id: 'low',
+      title: 'Basse compression',
+      badge: 'Haute qualité',
+      subtitle: 'Haute qualité, moins compression',
+      spec: '240 DPI · Impression & netteté préservée',
+    },
   ];
+
+  const RING_R = 34;
+  const RING_C = 2 * Math.PI * RING_R;
+
+  function ringDashOffset(pct: number): number {
+    const clamped = Math.min(100, Math.max(0, pct));
+    return RING_C * (1 - clamped / 100);
+  }
+
+  function defaultCompressedName(path: string): string {
+    if (customOutputName.trim()) {
+      const clean = customOutputName.trim();
+      return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+    }
+    const base = path.split(/[\\/]/).pop() ?? 'document.pdf';
+    const stem = base.replace(/\.pdf$/i, '') || 'document';
+    return `${stem}_compresse.pdf`;
+  }
 
   // Security options
   let secMode = $state<'protect' | 'unlock'>('protect');
@@ -237,6 +288,7 @@
   async function onFilesChanged(next: string[]) {
     resultText = null;
     lastOutputPath = null;
+    lastCompressReport = null;
     previewText = null;
     previewImageUrl = null;
     pageThumbs = {};
@@ -338,7 +390,12 @@
     try {
       switch (tool.id) {
         case 'pdf.merge': {
-          const out = await pickOutputFile('fusion.pdf', 'pdf');
+          const defName = customOutputName.trim()
+            ? customOutputName.trim().endsWith('.pdf')
+              ? customOutputName.trim()
+              : `${customOutputName.trim()}.pdf`
+            : 'fusion.pdf';
+          const out = await pickOutputFile(defName, 'pdf');
           if (!out) break;
           const r = await api.pdfMerge(files, out);
           lastOutputPath = r.outputPath;
@@ -375,19 +432,33 @@
         }
         case 'pdf.compress': {
           const useReplace = replaceOriginal && canReplaceInPlace;
-          const out = useReplace ? null : await pickOutputFile('compresse.pdf', 'pdf');
+          const out = useReplace
+            ? null
+            : await pickOutputFile(defaultCompressedName(files[0]), 'pdf');
           if (!useReplace && !out) break;
-          const r = await api.pdfCompress(files[0], out, useReplace, pdfCompressLevel);
+          const r = await api.pdfCompress(
+            files[0],
+            out,
+            useReplace,
+            pdfCompressLevel,
+            pdfCompressEngine
+          );
           lastOutputPath = r.outputPath;
           lastCompressReport = {
+            outputPath: r.outputPath,
             originalBytes: r.originalBytes,
             compressedBytes: r.compressedBytes,
+            savedPercent: r.savedPercent,
             prunedObjects: r.prunedObjects,
             optimizedImages: r.optimizedImages ?? 0,
             dedupedObjects: r.dedupedObjects ?? 0,
             monochromeConverted: r.monochromeConverted ?? 0,
+            engineUsed: r.engineUsed ?? 'Natif Rust + ObjStm',
           };
-          resultText = `Gain ${r.savedPercent}% (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)} · ${r.optimizedImages ?? 0} img., ${r.dedupedObjects ?? 0} doublons, ${r.monochromeConverted ?? 0} N&B 1-bit, ${r.prunedObjects} purgés) → ${r.outputPath}`;
+          resultText =
+            r.savedPercent > 0
+              ? `Votre PDF est désormais ${r.savedPercent}% plus petit (${fmtBytes(r.originalBytes)} → ${fmtBytes(r.compressedBytes)}) → ${r.outputPath}`
+              : `PDF optimisé (${fmtBytes(r.compressedBytes)} — taille minimale atteinte) → ${r.outputPath}`;
           break;
         }
         case 'pdf.watermark': {
@@ -421,9 +492,18 @@
         }
         case 'pdf.from_images': {
           const useReplace = replaceOriginal && canReplaceInPlace;
-          const out = useReplace ? null : await pickOutputFile('images.pdf', 'pdf');
+          const defName = customOutputName.trim()
+            ? customOutputName.trim().endsWith('.pdf')
+              ? customOutputName.trim()
+              : `${customOutputName.trim()}.pdf`
+            : 'images_ordonnees.pdf';
+          const out = useReplace ? null : await pickOutputFile(defName, 'pdf');
           if (!useReplace && !out) break;
-          const r = await api.imagesToPdf(files, out, pageMode, marginPt, useReplace);
+          const configs = orderedItems.map((it) => ({
+            rotateDeg: it.rotateDeg,
+            label: it.label.trim() ? it.label.trim() : null,
+          }));
+          const r = await api.imagesToPdf(files, out, pageMode, marginPt, useReplace, configs);
           lastOutputPath = r.outputPath;
           resultText = `PDF de ${r.pageCount} page(s) créé → ${r.outputPath}`;
           break;
@@ -565,12 +645,19 @@
 
   $effect(() => {
     void tool?.id;
-    files = [];
+    const seeded = appStore.consumePendingToolFiles();
+    files = seeded && seeded.length > 0 ? seeded : [];
+    orderedItems = [];
+    customOutputName = '';
     resultText = null;
     lastOutputPath = null;
+    lastCompressReport = null;
     previewText = null;
     compareReport = null;
     inspection = null;
+    if (files.length > 0) {
+      void onFilesChanged(files);
+    }
   });
 </script>
 
@@ -593,17 +680,32 @@
     <ToolGuideBanner toolId={tool.id} />
 
     <div class="panel wb-card">
-      <FilePickerList
-        bind:files
-        multiple={tool.id === 'pdf.merge' || tool.id === 'pdf.from_images' || tool.id === 'pdf.compare'}
-        extensions={tool.id === 'pdf.from_images' ? ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'] : ['pdf']}
-        label={tool.id === 'pdf.from_images'
-          ? 'Sélectionner des images'
-          : tool.id === 'pdf.compare'
+      {#if tool.id === 'pdf.from_images' || tool.id === 'pdf.merge'}
+        <VisualOrderOrganizer
+          mode={tool.id === 'pdf.from_images' ? 'image' : 'pdf'}
+          bind:files
+          bind:items={orderedItems}
+          extensions={tool.id === 'pdf.from_images' ? ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'] : ['pdf']}
+          label={tool.id === 'pdf.from_images'
+            ? 'Glissez vos images (ex: 1 à 10) pour les trier, nommer et prévisualiser Page 1'
+            : 'Glissez vos PDF pour prévisualiser la Page 1 et définir l’ordre de fusion'}
+          {pageMode}
+          {marginPt}
+          allowLabelEdit={true}
+          allowRotate={tool.id === 'pdf.from_images'}
+          onchanged={(next) => onFilesChanged(next)}
+        />
+      {:else}
+        <FilePickerList
+          bind:files
+          multiple={tool.id === 'pdf.compare'}
+          extensions={['pdf']}
+          label={tool.id === 'pdf.compare'
             ? 'Sélectionner 2 PDF (PDF A puis PDF B)'
             : 'Sélectionner un ou plusieurs PDF'}
-        onchanged={onFilesChanged}
-      />
+          onchanged={onFilesChanged}
+        />
+      {/if}
 
       {#if inspection && previewImageUrl && tool.id !== 'pdf.from_images'}
         <div class="pdf-preview-strip">
@@ -671,12 +773,49 @@
           {/each}
         </div>
       {:else if tool.id === 'pdf.compress'}
-        <PresetChips
-          title="Mode d’optimisation PDF (moteur PdfCraft)"
-          items={pdfCompressPresets}
-          activeId={pdfCompressLevel}
-          onselect={(id) => (pdfCompressLevel = id as 'light' | 'balanced' | 'strong' | 'ultra')}
-        />
+        <div class="ilove-section-head">
+          <strong>Niveau de compression (style iLovePDF)</strong>
+          <span>Moteur hybride PdfCraft (/ObjStm PDF 1.5) + Ghostscript sans gonflement</span>
+        </div>
+        <div class="ilove-cards" role="radiogroup" aria-label="Niveau de compression PDF">
+          {#each iloveCompressModes as mode}
+            <button
+              type="button"
+              class="ilove-card"
+              class:active={pdfCompressLevel === mode.id}
+              role="radio"
+              aria-checked={pdfCompressLevel === mode.id}
+              onclick={() => (pdfCompressLevel = mode.id)}
+            >
+              <div class="ilove-card-top">
+                <span class="ilove-radio"><i></i></span>
+                <span class="ilove-card-title">{mode.title}</span>
+                <span class="ilove-pill" class:accent={mode.id === 'recommended'}>{mode.badge}</span>
+              </div>
+              <p class="ilove-card-sub">{mode.subtitle}</p>
+              <span class="ilove-card-spec">{mode.spec}</span>
+            </button>
+          {/each}
+        </div>
+        <div class="opt-grid">
+          <label class="field">
+            <span>Moteur d’optimisation</span>
+            <select class="select" bind:value={pdfCompressEngine}>
+              <option value="auto">Hybride Auto (Natif Rust + Ghostscript → plus petit fichier)</option>
+              <option value="native">Natif Rust pur (PdfCraft DPI + N&amp;B 1-bit + /ObjStm)</option>
+              <option value="ghostscript">Ghostscript Pro (-dPDFSETTINGS + sous-ensembles polices)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Nom personnalisé en sortie (optionnel)</span>
+            <input
+              class="input"
+              type="text"
+              placeholder="ex: dossier_allege.pdf"
+              bind:value={customOutputName}
+            />
+          </label>
+        </div>
         {#if spaceAudit && spaceAudit.categories.length > 0}
           <div class="audit-card">
             <div class="audit-head">
@@ -761,6 +900,10 @@
       {:else if tool.id === 'pdf.from_images'}
         <div class="opt-grid">
           <label class="field">
+            <span>Nom du PDF final</span>
+            <input class="input" type="text" placeholder="images_ordonnees.pdf" bind:value={customOutputName} />
+          </label>
+          <label class="field">
             <span>Format de page</span>
             <select class="select" bind:value={pageMode}>
               <option value="a4">A4 centré</option>
@@ -771,6 +914,13 @@
           <label class="field">
             <span>Marge (pt)</span>
             <input class="input tabular-nums" type="number" min="0" max="100" bind:value={marginPt} />
+          </label>
+        </div>
+      {:else if tool.id === 'pdf.merge'}
+        <div class="opt-grid">
+          <label class="field">
+            <span>Nom du PDF fusionné</span>
+            <input class="input" type="text" placeholder="fusion.pdf" bind:value={customOutputName} />
           </label>
         </div>
       {:else if tool.id === 'pdf.metadata'}
@@ -980,12 +1130,97 @@
 
       {#if resultText}
         {#if lastCompressReport}
-          <SizeDeltaBanner
-            beforeBytes={lastCompressReport.originalBytes}
-            afterBytes={lastCompressReport.compressedBytes}
-            label="Compression PDF terminée"
-            subtitle="{lastCompressReport.optimizedImages} image(s) optimisée(s) · {lastCompressReport.monochromeConverted} N&B 1-bit · {lastCompressReport.dedupedObjects} doublon(s) fusionné(s) · {lastCompressReport.prunedObjects} objets purgés"
-          />
+          <div class="ilove-result-card">
+            <div class="ilove-ring-wrap" aria-label="Pourcentage économisé">
+              <svg viewBox="0 0 84 84" class="ilove-ring">
+                <circle class="ring-track" cx="42" cy="42" r={RING_R} />
+                <circle
+                  class="ring-fill"
+                  cx="42"
+                  cy="42"
+                  r={RING_R}
+                  stroke-dasharray={RING_C}
+                  stroke-dashoffset={ringDashOffset(lastCompressReport.savedPercent)}
+                />
+              </svg>
+              <div class="ilove-ring-text">
+                <strong class="tabular-nums">{Math.round(lastCompressReport.savedPercent)}%</strong>
+                <span>ÉCON.</span>
+              </div>
+            </div>
+            <div class="ilove-result-body">
+              <h3>
+                {#if lastCompressReport.savedPercent > 0}
+                  Votre PDF est désormais {lastCompressReport.savedPercent}% plus petit !
+                {:else}
+                  Ce PDF est déjà optimisé au maximum
+                {/if}
+              </h3>
+              <p class="ilove-result-sub tabular-nums">
+                <strong>{fmtBytes(lastCompressReport.originalBytes)}</strong>
+                <span>→</span>
+                <strong class="saved">{fmtBytes(lastCompressReport.compressedBytes)}</strong>
+                <span class="ilove-engine-tag">{lastCompressReport.engineUsed}</span>
+              </p>
+              <div class="ilove-stats-row">
+                <span>{lastCompressReport.optimizedImages} image(s) ré-échantillonnée(s)</span>
+                <span>{lastCompressReport.monochromeConverted} scan(s) N&amp;B 1-bit</span>
+                <span>{lastCompressReport.dedupedObjects} doublon(s) dédupliqué(s)</span>
+                <span>{lastCompressReport.prunedObjects} objet(s) purgé(s)</span>
+              </div>
+              <div class="ilove-chain-row">
+                <span class="chain-label">Continuer avec ce PDF vers :</span>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  onclick={() =>
+                    appStore.openToolWithFiles('pdf.merge', [lastCompressReport!.outputPath])}
+                >
+                  Fusionner
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  onclick={() =>
+                    appStore.openToolWithFiles('pdf.split', [lastCompressReport!.outputPath])}
+                >
+                  Diviser
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  onclick={() =>
+                    appStore.openToolWithFiles('pdf.watermark', [lastCompressReport!.outputPath])}
+                >
+                  Filigrane
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  onclick={() =>
+                    appStore.openToolWithFiles('pdf.security', [lastCompressReport!.outputPath])}
+                >
+                  Protéger AES
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  onclick={() =>
+                    appStore.openToolWithFiles('pdf.redact', [lastCompressReport!.outputPath])}
+                >
+                  Censurer
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  onclick={() =>
+                    appStore.openToolWithFiles('pdf.convert', [lastCompressReport!.outputPath])}
+                >
+                  Convertir
+                </button>
+              </div>
+            </div>
+          </div>
         {/if}
         <div class="result-banner">
           <CheckCircle2 size={16} />
@@ -1412,5 +1647,216 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
+  }
+
+  .ilove-section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .ilove-section-head span {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .ilove-cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  @media (max-width: 780px) {
+    .ilove-cards {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .ilove-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 13px 14px;
+    border-radius: var(--radius-md);
+    border: 1.5px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    text-align: left;
+    transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+  }
+  .ilove-card:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
+  .ilove-card.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent-soft) 58%, var(--bg-elevated));
+    box-shadow: 0 6px 20px rgba(234, 88, 12, 0.14);
+  }
+
+  .ilove-card-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ilove-radio {
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 2px solid var(--border-strong, var(--text-secondary));
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .ilove-card.active .ilove-radio {
+    border-color: var(--accent);
+  }
+  .ilove-radio i {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: transparent;
+  }
+  .ilove-card.active .ilove-radio i {
+    background: var(--accent);
+  }
+
+  .ilove-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+    flex: 1;
+  }
+
+  .ilove-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-soft);
+    color: var(--text-secondary);
+  }
+  .ilove-pill.accent {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .ilove-card-sub {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-primary);
+  }
+  .ilove-card-spec {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .ilove-result-card {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 16px 18px;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    background: color-mix(in srgb, var(--success-soft) 50%, var(--bg-elevated));
+    flex-wrap: wrap;
+  }
+
+  .ilove-ring-wrap {
+    position: relative;
+    width: 84px;
+    height: 84px;
+    flex-shrink: 0;
+  }
+  .ilove-ring {
+    width: 84px;
+    height: 84px;
+    transform: rotate(-90deg);
+  }
+  .ring-track {
+    fill: none;
+    stroke: var(--bg-soft);
+    stroke-width: 7;
+  }
+  .ring-fill {
+    fill: none;
+    stroke: var(--success, #10b981);
+    stroke-width: 7;
+    stroke-linecap: round;
+    transition: stroke-dashoffset 0.55s ease-out;
+  }
+  .ilove-ring-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    line-height: 1.05;
+  }
+  .ilove-ring-text strong {
+    font-size: 17px;
+    color: var(--text-primary);
+  }
+  .ilove-ring-text span {
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+    font-weight: 700;
+  }
+
+  .ilove-result-body {
+    flex: 1;
+    min-width: 240px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .ilove-result-body h3 {
+    margin: 0;
+    font-size: 15px;
+    color: var(--text-primary);
+  }
+  .ilove-result-sub {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .ilove-result-sub .saved {
+    color: var(--success, #10b981);
+  }
+  .ilove-engine-tag {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-soft);
+    color: var(--text-secondary);
+  }
+  .ilove-stats-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .ilove-chain-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+  }
+  .chain-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
   }
 </style>

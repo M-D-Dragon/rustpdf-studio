@@ -1,13 +1,14 @@
 use crate::config::{resolve_binary, AppSettings};
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
+use crate::modules::pdf::convert::encode_base64;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -291,6 +292,44 @@ pub fn save_dynamic_image(
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageThumbnailInfo {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub data_url: String,
+}
+
+/// Generates fast base64 PNG thumbnails + dimensions for visual multi-image ordering & previews.
+pub fn generate_image_thumbnails(
+    inputs: &[PathBuf],
+    max_px: u32,
+) -> AppResult<Vec<ImageThumbnailInfo>> {
+    let side = max_px.clamp(64, 600);
+    let mut out = Vec::with_capacity(inputs.len());
+    for p in inputs {
+        let img = image::open(p).map_err(|e| {
+            AppError::Processing(format!("lecture image échouée ({}) : {e}", p.display()))
+        })?;
+        let orig_w = img.width();
+        let orig_h = img.height();
+        let thumb = img.thumbnail(side, side);
+        let mut buf = Vec::new();
+        thumb
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .map_err(|e| AppError::Processing(e.to_string()))?;
+        let data_url = format!("data:image/png;base64,{}", encode_base64(&buf));
+        out.push(ImageThumbnailInfo {
+            path: p.to_string_lossy().to_string(),
+            width: orig_w,
+            height: orig_h,
+            data_url,
+        });
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollageOptions {
@@ -298,9 +337,13 @@ pub struct CollageOptions {
     pub cell_width: u32,
     pub spacing_px: u32,
     pub bg_rgb: [u8; 3],
+    #[serde(default)]
+    pub layout: Option<String>,
+    #[serde(default)]
+    pub rotations: Vec<u16>,
 }
 
-/// Builds a grid collage image from multiple input images.
+/// Builds a grid, vertical, or horizontal fusion/collage image from multiple input images.
 pub fn build_collage<F>(
     inputs: &[PathBuf],
     output_path: &Path,
@@ -314,7 +357,11 @@ where
     if inputs.is_empty() {
         return Err(AppError::Validation("sélectionnez au moins 1 image".into()));
     }
-    let cols = opts.columns.clamp(1, 10);
+    let cols = match opts.layout.as_deref() {
+        Some("vertical") => 1,
+        Some("horizontal") => (inputs.len() as u32).clamp(1, 24),
+        _ => opts.columns.clamp(1, 10),
+    };
     let cell_w = opts.cell_width.clamp(80, 1600);
     let gap = opts.spacing_px.min(120);
     let bg_rgb = opts.bg_rgb;
@@ -325,8 +372,15 @@ where
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        let img = image::open(p)
+        let mut img = image::open(p)
             .map_err(|e| AppError::Processing(format!("lecture image échouée : {e}")))?;
+        let rot = opts.rotations.get(idx).copied().unwrap_or(0) % 360;
+        img = match rot {
+            90 => img.rotate90(),
+            180 => img.rotate180(),
+            270 => img.rotate270(),
+            _ => img,
+        };
         let scaled_h = ((img.height() as f64 * cell_w as f64) / img.width().max(1) as f64)
             .round()
             .max(1.0) as u32;
@@ -617,18 +671,24 @@ mod tests {
 
         let collage_out = ws.child("collage.png");
         let col = build_collage(
-            &[src_path.clone(), out_jpg],
+            &[src_path.clone(), out_jpg.clone()],
             &collage_out,
             &CollageOptions {
                 columns: 2,
                 cell_width: 60,
                 spacing_px: 8,
                 bg_rgb: [20, 20, 20],
+                layout: None,
+                rotations: vec![90, 0],
             },
             &CancelToken::default(),
             |_, _| {},
         )
         .unwrap();
         assert!(col.width > 120);
+
+        let thumbs = generate_image_thumbnails(&[src_path, out_jpg], 120).unwrap();
+        assert_eq!(thumbs.len(), 2);
+        assert!(thumbs[0].data_url.starts_with("data:image/png;base64,"));
     }
 }

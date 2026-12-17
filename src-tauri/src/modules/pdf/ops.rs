@@ -1,9 +1,11 @@
 use super::{
     append_page_content, ensure_helvetica_font, get_page_box, load_pdf, parse_page_spec,
-    parse_unique_pages, save_pdf,
+    parse_unique_pages, save_pdf, save_pdf_modern,
 };
+use crate::config::{resolve_binary, AppSettings};
 use crate::errors::{AppError, AppResult};
 use crate::jobs::CancelToken;
+use crate::storage::TempWorkspace;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -18,7 +20,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +37,7 @@ pub struct CompressReport {
     pub optimized_images: usize,
     pub deduped_objects: usize,
     pub monochrome_converted: usize,
+    pub engine_used: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -435,8 +442,9 @@ fn resolve_image_channels(
     icc_channels: &HashMap<ObjectId, i64>,
 ) -> Option<u32> {
     match dict.get(b"ColorSpace").ok()? {
-        Object::Name(n) if n.as_slice() == b"DeviceRGB" => Some(3),
-        Object::Name(n) if n.as_slice() == b"DeviceGray" => Some(1),
+        Object::Name(n) if n.as_slice() == b"DeviceRGB" || n.as_slice() == b"CalRGB" => Some(3),
+        Object::Name(n) if n.as_slice() == b"DeviceGray" || n.as_slice() == b"CalGray" => Some(1),
+        Object::Name(n) if n.as_slice() == b"DeviceCMYK" => Some(4),
         Object::Array(arr) if !arr.is_empty() => {
             if let Ok(kind) = arr[0].as_name() {
                 if kind == b"ICCBased" {
@@ -444,15 +452,37 @@ fn resolve_image_channels(
                         return match icc_channels.get(icc_id).copied() {
                             Some(3) => Some(3),
                             Some(1) => Some(1),
+                            Some(4) => Some(4),
                             _ => None,
                         };
                     }
+                } else if kind == b"CalRGB" {
+                    return Some(3);
+                } else if kind == b"CalGray" {
+                    return Some(1);
                 }
             }
             None
         }
         _ => None,
     }
+}
+
+fn cmyk_raw_to_rgb(cmyk: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((cmyk.len() / 4) * 3);
+    for px in cmyk.as_chunks::<4>().0 {
+        let c = px[0] as f32 / 255.0;
+        let m = px[1] as f32 / 255.0;
+        let y = px[2] as f32 / 255.0;
+        let k = px[3] as f32 / 255.0;
+        let r = ((1.0 - c) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
+        let g = ((1.0 - m) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
+        let b = ((1.0 - y) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
+    }
+    rgb
 }
 
 fn obj_as_f32(o: &Object) -> Option<f32> {
@@ -764,13 +794,13 @@ fn remove_unused_page_xobjects(doc: &mut Document) -> usize {
 }
 
 fn optimize_pdf_images(doc: &mut Document, level: &str) -> (usize, usize) {
-    // Profiles aligned with PdfCraft Optimize presets (`light`, `balanced`=Standard, `strong`=Mobile, `ultra`=Max)
+    // Profiles aligned with iLovePDF (low/recommended/extreme) & PdfCraft (light/balanced/strong/ultra)
     let (target_ppi, threshold_ppi, max_dim, jpeg_quality, try_mono): (f32, f32, u32, u8, bool) =
         match level.to_ascii_lowercase().as_str() {
-            "light" => (200.0, 260.0, 2200, 82, false),
+            "light" | "low" => (210.0, 270.0, 2200, 82, false),
             "strong" => (96.0, 136.0, 1050, 46, true),
-            "ultra" => (78.0, 105.0, 820, 35, true),
-            _ => (150.0, 210.0, 1450, 64, true),
+            "ultra" | "extreme" => (78.0, 105.0, 820, 35, true),
+            _ => (150.0, 200.0, 1450, 64, true),
         };
 
     let drawn_pts = measure_drawn_image_pts(doc);
@@ -882,7 +912,9 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> (usize, usize) {
                 } else {
                     continue;
                 };
-                if channels == 3 {
+                if channels == 4 {
+                    RgbImage::from_raw(w, h, cmyk_raw_to_rgb(&pixels)).map(DynamicImage::ImageRgb8)
+                } else if channels == 3 {
                     RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
                 } else {
                     GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8)
@@ -894,7 +926,9 @@ fn optimize_pdf_images(doc: &mut Document, level: &str) -> (usize, usize) {
                     continue;
                 }
                 let pixels = st.content.clone();
-                if channels == 3 {
+                if channels == 4 {
+                    RgbImage::from_raw(w, h, cmyk_raw_to_rgb(&pixels)).map(DynamicImage::ImageRgb8)
+                } else if channels == 3 {
                     RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
                 } else {
                     GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8)
@@ -1023,9 +1057,8 @@ where
     compress_pdf_with_level(input, output_path, "balanced", on_progress)
 }
 
-/// Compresses PDF with configurable preset (`"light"`, `"balanced"`, `"strong"`, `"ultra"`),
-/// integrating PdfCraft-inspired optimization: effective-DPI Catmull-Rom downsampling,
-/// 1-bit monochrome Flate packing, auto-grayscale, SHA-256 stream deduplication, unused XObject pruning, and object pruning.
+/// Compresses PDF with configurable preset (`"light"|"low"`, `"balanced"|"recommended"`, `"strong"`, `"ultra"|"extreme"`),
+/// integrating PdfCraft-inspired optimization + PDF 1.5 compressed Object Streams (`/ObjStm`).
 pub fn compress_pdf_with_level<F>(
     input: &Path,
     output_path: &Path,
@@ -1040,8 +1073,9 @@ where
     let mut doc = load_pdf(input)?;
 
     let low = level.to_ascii_lowercase();
-    let strip_meta = low == "strong" || low == "ultra";
-    if strip_meta || low == "balanced" {
+    let is_light = matches!(low.as_str(), "light" | "low");
+    let strip_meta = matches!(low.as_str(), "strong" | "ultra" | "extreme");
+    if strip_meta || !is_light {
         on_progress(
             20,
             "Nettoyage des vignettes et données auxiliaires...".into(),
@@ -1052,7 +1086,7 @@ where
                     cat.remove(b"Metadata");
                     cat.remove(b"PieceInfo");
                     cat.remove(b"StructTreeRoot");
-                    if low == "ultra" {
+                    if low == "ultra" || low == "extreme" {
                         cat.remove(b"ViewerPreferences");
                     }
                 }
@@ -1077,13 +1111,13 @@ where
     let (optimized_images, monochrome_converted) = optimize_pdf_images(&mut doc, &low);
 
     on_progress(58, "Fusion des ressources identiques (SHA-256)...".into());
-    let deduped_objects = if low != "light" {
+    let deduped_objects = if !is_light {
         deduplicate_identical_streams(&mut doc)
     } else {
         0
     };
 
-    if low == "strong" || low == "ultra" {
+    if strip_meta {
         let _ = remove_unused_page_xobjects(&mut doc);
     }
 
@@ -1093,13 +1127,13 @@ where
 
     on_progress(
         84,
-        "Compression FlateDecode des flux texte & vecteurs...".into(),
+        "Compression FlateDecode + flux d'objets PDF 1.5 (/ObjStm)...".into(),
     );
     doc.compress();
     doc.renumber_objects();
 
     on_progress(94, "Écriture du PDF optimisé...".into());
-    let mut compressed_bytes = save_pdf(&mut doc, output_path)?;
+    let mut compressed_bytes = save_pdf_modern(&mut doc, output_path)?;
 
     // Strict no-bloat guarantee: if structural recompression grew an already tiny/hyper-optimized PDF, keep original verbatim.
     let mut saved_percent = 0.0;
@@ -1120,6 +1154,164 @@ where
         optimized_images,
         deduped_objects,
         monochrome_converted,
+        engine_used: "Natif Rust (PdfCraft + ObjStm)".into(),
+    })
+}
+
+/// Hybrid iLovePDF-grade compressor: runs the pure Rust PdfCraft+ObjStm optimizer AND, when Ghostscript is
+/// available (`engine != "native"`), benchmarks `-dPDFSETTINGS=/screen | /ebook | /printer` with font subsetting
+/// and selects whichever valid PDF achieves the highest space savings without bloat.
+pub fn compress_pdf_smart<F>(
+    input: &Path,
+    output_path: &Path,
+    level: &str,
+    engine: &str,
+    settings: &AppSettings,
+    mut on_progress: F,
+) -> AppResult<CompressReport>
+where
+    F: FnMut(u8, String),
+{
+    let gs_bin = if engine != "native" {
+        resolve_binary(
+            settings.ghostscript_path.as_deref(),
+            &["gswin64c", "gswin32c", "gs"],
+        )
+    } else {
+        None
+    };
+
+    if gs_bin.is_none() || engine == "native" {
+        return compress_pdf_with_level(input, output_path, level, on_progress);
+    }
+
+    let original_bytes = std::fs::metadata(input)?.len();
+    let ws = TempWorkspace::create(&PathBuf::from(&settings.temp_dir), "pdf_cmp_gs")?;
+    let rust_out = ws.child("rust.pdf");
+    let gs_out = ws.child("gs.pdf");
+
+    let mut rust_report = if engine != "ghostscript" {
+        Some(compress_pdf_with_level(input, &rust_out, level, |p, m| {
+            on_progress((p as f32 * 0.55) as u8, m);
+        })?)
+    } else {
+        None
+    };
+
+    let low = level.to_ascii_lowercase();
+    let (preset_arg, dpi_c, dpi_m, jpeg_q) = match low.as_str() {
+        "extreme" | "ultra" | "strong" => ("/screen", "72", "150", "45"),
+        "low" | "light" => ("/printer", "240", "300", "85"),
+        _ => ("/ebook", "150", "300", "65"),
+    };
+
+    on_progress(
+        68,
+        format!("Optimisation polices & flux Ghostscript ({preset_arg})..."),
+    );
+
+    let mut gs_valid_bytes: Option<u64> = None;
+    if let Some(gs) = gs_bin {
+        let args_clean: Vec<std::ffi::OsString> = vec![
+            "-sDEVICE=pdfwrite".into(),
+            "-dCompatibilityLevel=1.5".into(),
+            format!("-dPDFSETTINGS={preset_arg}").into(),
+            "-dNOPAUSE".into(),
+            "-dQUIET".into(),
+            "-dBATCH".into(),
+            "-dDetectDuplicateImages=true".into(),
+            "-dCompressFonts=true".into(),
+            "-dSubsetFonts=true".into(),
+            "-dDownsampleColorImages=true".into(),
+            "-dColorImageDownsampleType=/Bicubic".into(),
+            format!("-dColorImageResolution={dpi_c}").into(),
+            "-dDownsampleGrayImages=true".into(),
+            "-dGrayImageDownsampleType=/Bicubic".into(),
+            format!("-dGrayImageResolution={dpi_c}").into(),
+            "-dDownsampleMonoImages=true".into(),
+            format!("-dMonoImageResolution={dpi_m}").into(),
+            format!("-dJPEGQ={jpeg_q}").into(),
+            format!("-sOutputFile={}", gs_out.display()).into(),
+            input.as_os_str().to_os_string(),
+        ];
+        let mut gs_cmd = Command::new(gs);
+        #[cfg(windows)]
+        {
+            gs_cmd.creation_flags(0x08000000);
+        }
+        gs_cmd.args(&args_clean);
+
+        if let Ok(st) = gs_cmd.status() {
+            if st.success() {
+                if let Ok(meta) = std::fs::metadata(&gs_out) {
+                    if meta.len() > 256
+                        && load_pdf(&gs_out)
+                            .map(|d| !d.get_pages().is_empty())
+                            .unwrap_or(false)
+                    {
+                        gs_valid_bytes = Some(meta.len());
+                    }
+                }
+            }
+        }
+    }
+
+    let rust_bytes = rust_report
+        .as_ref()
+        .map(|r| r.compressed_bytes)
+        .unwrap_or(u64::MAX);
+    let use_gs = matches!(gs_valid_bytes, Some(gb) if gb < rust_bytes && gb < original_bytes);
+
+    on_progress(
+        95,
+        "Sélection du meilleur résultat sans perte inutile...".into(),
+    );
+
+    if use_gs {
+        let gb = gs_valid_bytes.unwrap_or(original_bytes);
+        std::fs::copy(&gs_out, output_path)?;
+        let saved_pct = if original_bytes > 0 && gb < original_bytes {
+            ((original_bytes - gb) as f64 / original_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        return Ok(CompressReport {
+            output_path: output_path.to_string_lossy().to_string(),
+            original_bytes,
+            compressed_bytes: gb,
+            saved_percent: (saved_pct * 10.0).round() / 10.0,
+            pruned_objects: rust_report.as_ref().map(|r| r.pruned_objects).unwrap_or(0),
+            optimized_images: rust_report
+                .as_ref()
+                .map(|r| r.optimized_images)
+                .unwrap_or(0),
+            deduped_objects: rust_report.as_ref().map(|r| r.deduped_objects).unwrap_or(0),
+            monochrome_converted: rust_report
+                .as_ref()
+                .map(|r| r.monochrome_converted)
+                .unwrap_or(0),
+            engine_used: format!("Mode iLovePDF (Ghostscript {preset_arg})"),
+        });
+    }
+
+    if let Some(mut rep) = rust_report.take() {
+        std::fs::copy(&rust_out, output_path)?;
+        rep.output_path = output_path.to_string_lossy().to_string();
+        return Ok(rep);
+    }
+
+    // Only Ghostscript was requested and it grew/failed
+    std::fs::copy(input, output_path)?;
+    Ok(CompressReport {
+        output_path: output_path.to_string_lossy().to_string(),
+        original_bytes,
+        compressed_bytes: original_bytes,
+        saved_percent: 0.0,
+        pruned_objects: 0,
+        optimized_images: 0,
+        deduped_objects: 0,
+        monochrome_converted: 0,
+        engine_used: "Original conservé (aucun gain supplémentaire possible)".into(),
     })
 }
 

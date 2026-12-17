@@ -10,6 +10,9 @@
     type PdfEstimate,
   } from '$lib/services/tauri';
   import FilePickerList from '$lib/components/FilePickerList.svelte';
+  import VisualOrderOrganizer, {
+    type OrganizedMediaItem,
+  } from '$lib/components/VisualOrderOrganizer.svelte';
   import LucideIcon from '$lib/components/LucideIcon.svelte';
   import ActiveJobProgress from '$lib/components/ActiveJobProgress.svelte';
   import ToolGuideBanner from '$lib/components/ToolGuideBanner.svelte';
@@ -446,6 +449,7 @@
   let direction = $state<Direction>('from_pdf');
   let selectedId = $state<string>('pdf_to_jpg');
   let files = $state<string[]>([]);
+  let orderedImgItems = $state<OrganizedMediaItem[]>([]);
   let officeStatus = $state<OfficeEnginesStatus | null>(null);
   let dpi = $state(150);
   let pageSpec = $state('all');
@@ -474,6 +478,12 @@
   );
 
   onMount(async () => {
+    const seeded = appStore.consumePendingToolFiles();
+    if (seeded && seeded.length > 0 && seeded[0].toLowerCase().endsWith('.pdf')) {
+      direction = 'from_pdf';
+      files = seeded;
+      void onFilesChanged(seeded);
+    }
     try {
       officeStatus = await api.officeGetStatus();
     } catch {
@@ -487,6 +497,7 @@
     const first = formatTargets.find((t) => t.direction === nextDir);
     if (first) selectedId = first.id;
     files = [];
+    orderedImgItems = [];
     previewThumb = null;
     previewText = null;
     resultMsg = null;
@@ -502,6 +513,7 @@
     selectedId = t.id;
     if (!keepSamePdf) {
       files = [];
+      orderedImgItems = [];
       previewThumb = null;
     }
     previewText = null;
@@ -613,7 +625,11 @@
           });
           if (!out) return;
         }
-        const r = await api.imagesToPdf(files, out, pageMode, marginPt, useReplace);
+        const configs = orderedImgItems.map((it) => ({
+          rotateDeg: it.rotateDeg,
+          label: it.label.trim() ? it.label.trim() : null,
+        }));
+        const r = await api.imagesToPdf(files, out, pageMode, marginPt, useReplace, configs);
         lastOutputPath = r.outputPath;
         engineUsed = 'Moteur natif Rust (image → lopdf)';
         resultMsg = `PDF de ${r.pageCount} page(s) (${fmtBytes(r.outputBytes)}) → ${r.outputPath}`;
@@ -738,15 +754,30 @@
         </span>
       </div>
 
-      <FilePickerList
-        bind:files
-        multiple={Boolean(activeTarget.multiple)}
-        extensions={activeTarget.inExts}
-        label={activeTarget.multiple
-          ? `Sélectionnez une ou plusieurs images (${activeTarget.inExts.join(', ').toUpperCase()})`
-          : `Sélectionnez votre fichier (${activeTarget.inExts.join(', ').toUpperCase()})`}
-        onchanged={onFilesChanged}
-      />
+      {#if activeTarget.kind === 'images_pdf'}
+        <VisualOrderOrganizer
+          mode="image"
+          bind:files
+          bind:items={orderedImgItems}
+          extensions={activeTarget.inExts}
+          label={`Glissez vos images (${activeTarget.inExts.join(', ').toUpperCase()}) pour les trier, nommer et prévisualiser la Page 1`}
+          {pageMode}
+          {marginPt}
+          allowLabelEdit={true}
+          allowRotate={true}
+          onchanged={onFilesChanged}
+        />
+      {:else}
+        <FilePickerList
+          bind:files
+          multiple={Boolean(activeTarget.multiple)}
+          extensions={activeTarget.inExts}
+          label={activeTarget.multiple
+            ? `Sélectionnez une ou plusieurs images (${activeTarget.inExts.join(', ').toUpperCase()})`
+            : `Sélectionnez votre fichier (${activeTarget.inExts.join(', ').toUpperCase()})`}
+          onchanged={onFilesChanged}
+        />
+      {/if}
 
       {#if previewThumb && direction === 'from_pdf'}
         <div class="pdf-mini-pv">
