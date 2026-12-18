@@ -13,7 +13,7 @@
     <button
       type="button"
       class="icon-btn"
-      title={appStore.sidebarCollapsed ? 'Déplier la navigation' : 'Replier la navigation'}
+      title={tr(appStore.language, 'toggleNav')}
       onclick={() => (appStore.sidebarCollapsed = !appStore.sidebarCollapsed)}
     >
       {#if appStore.sidebarCollapsed}
@@ -48,7 +48,7 @@
     <button
       type="button"
       class="icon-btn jobs-btn"
-      title="File des tâches"
+      title={tr(appStore.language, 'jobQueue')}
       onclick={() => (appStore.jobDrawerOpen = !appStore.jobDrawerOpen)}
     >
       <Activity size={17} />
@@ -60,7 +60,7 @@
     <button
       type="button"
       class="icon-btn"
-      title={appStore.theme === 'dark' ? 'Passer au thème clair' : 'Passer au thème sombre'}
+      title={tr(appStore.language, 'toggleTheme')}
       onclick={() => appStore.toggleTheme()}
     >
       {#if appStore.theme === 'dark'}

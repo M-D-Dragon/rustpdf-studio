@@ -1,3 +1,4 @@
+pub mod packages;
 pub mod templates;
 
 use crate::config::{resolve_binary, AppSettings};
@@ -123,12 +124,18 @@ pub fn compile_latex(
     std::fs::write(&tex_file, source.as_bytes())?;
 
     // Copy validated project assets safely into the isolated compile directory
+    // (both root and `images/` subfolder so `\includegraphics{images/fig.png}` works like Overleaf).
     if let Some(pid) = project_id {
         if let Ok(detail) = db.get_project(pid) {
+            let images_dir = ws.child("images");
             for asset in detail.assets {
                 if let Ok(safe_name) = PathValidator::sanitize_filename(&asset.filename) {
                     if let Ok(stored) = assets.resolve_hash(&asset.sha256) {
-                        let _ = std::fs::copy(stored, ws.child(&safe_name));
+                        let _ = std::fs::copy(&stored, ws.child(&safe_name));
+                        if is_image_filename(&safe_name) {
+                            let _ = std::fs::create_dir_all(&images_dir);
+                            let _ = std::fs::copy(&stored, images_dir.join(&safe_name));
+                        }
                     }
                 }
             }
@@ -232,6 +239,109 @@ pub fn parse_latex_log(log: &str) -> Vec<LatexDiagnosticLine> {
         }
     }
     out
+}
+
+fn is_image_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".bmp")
+        || lower.ends_with(".tif")
+        || lower.ends_with(".tiff")
+        || lower.ends_with(".gif")
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatexProjectImageItem {
+    pub filename: String,
+    pub bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub data_url: String,
+    pub include_path: String,
+    pub snippet: String,
+}
+
+pub fn list_project_image_previews(
+    project_id: &str,
+    db: &Database,
+    assets: &AssetStore,
+) -> AppResult<Vec<LatexProjectImageItem>> {
+    let detail = db.get_project(project_id)?;
+    let mut out = Vec::new();
+    for asset in detail.assets {
+        if !is_image_filename(&asset.filename) {
+            continue;
+        }
+        let Ok(stored) = assets.resolve_hash(&asset.sha256) else {
+            continue;
+        };
+        let Ok(thumbs) =
+            crate::modules::image::generate_image_thumbnails(std::slice::from_ref(&stored), 240)
+        else {
+            continue;
+        };
+        if let Some(t) = thumbs.into_iter().next() {
+            let safe =
+                PathValidator::sanitize_filename(&asset.filename).unwrap_or(asset.filename.clone());
+            let include_path = format!("images/{safe}");
+            let snippet = format!("\\includegraphics[width=0.8\\linewidth]{{{include_path}}}");
+            out.push(LatexProjectImageItem {
+                filename: safe,
+                bytes: asset.size_bytes,
+                width: t.width,
+                height: t.height,
+                data_url: t.data_url,
+                include_path,
+                snippet,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn export_latex_project_folder(
+    project_id: &str,
+    target_dir: &Path,
+    source: &str,
+    db: &Database,
+    assets: &AssetStore,
+) -> AppResult<String> {
+    let detail = db.get_project(project_id)?;
+    let slug: String = detail
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let folder = target_dir.join(if slug.trim_matches('_').is_empty() {
+        "latex_project"
+    } else {
+        slug.trim_matches('_')
+    });
+    let images_dir = folder.join("images");
+    std::fs::create_dir_all(&images_dir)?;
+    std::fs::write(folder.join("main.tex"), source.as_bytes())?;
+    for asset in detail.assets {
+        if let Ok(safe_name) = PathValidator::sanitize_filename(&asset.filename) {
+            if let Ok(stored) = assets.resolve_hash(&asset.sha256) {
+                if is_image_filename(&safe_name) {
+                    let _ = std::fs::copy(&stored, images_dir.join(&safe_name));
+                } else {
+                    let _ = std::fs::copy(&stored, folder.join(&safe_name));
+                }
+            }
+        }
+    }
+    Ok(crate::storage::clean_display_path(&folder))
 }
 
 #[cfg(test)]

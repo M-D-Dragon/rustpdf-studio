@@ -1,4 +1,4 @@
-export type Lang = 'fr' | 'en';
+export type Lang = 'fr' | 'en' | 'ar';
 
 const dict = {
   fr: {
@@ -23,6 +23,8 @@ const dict = {
     localPill: 'Local',
     sqliteLocal: 'SQLite local',
     readyIdle: 'Prêt · File inactive',
+    activeModules: 'module(s) actif(s)',
+    updateLabel: 'Mise à jour',
     heroKicker: 'Traitement natif hors ligne · Zéro télémétrie',
     heroTitle: 'Atelier documentaire local, rapide et modulaire.',
     heroLead:
@@ -36,6 +38,17 @@ const dict = {
     recentProjects: 'Projets récents',
     noRecentFiles: 'Aucun fichier traité pour le moment.',
     noRecentProjects: 'Aucun projet enregistré dans SQLite.',
+    settingsTitle: 'Paramètres & Diagnostic',
+    settingsSub: 'Configuration locale, limites mémoire, moteurs externes et état de la plateforme.',
+    save: 'Enregistrer',
+    saving: 'Enregistrement...',
+    appearance: 'Apparence & Dossiers',
+    perfTitle: 'Performance, Sécurité & Sauvegardes',
+    updatesTitle: 'Mises à jour de l’application (GitHub Releases)',
+    latexLibrary: 'Bibliothèque LaTeX (Paquets & Mo)',
+    toggleNav: 'Replier / Déplier la navigation',
+    jobQueue: 'File des tâches',
+    toggleTheme: 'Changer de thème',
   },
   en: {
     navStudio: 'Studio',
@@ -59,6 +72,8 @@ const dict = {
     localPill: 'Local',
     sqliteLocal: 'Local SQLite',
     readyIdle: 'Ready · Queue idle',
+    activeModules: 'active module(s)',
+    updateLabel: 'Update',
     heroKicker: 'Native offline processing · Zero telemetry',
     heroTitle: 'Local, fast, and modular document studio.',
     heroLead:
@@ -72,12 +87,72 @@ const dict = {
     recentProjects: 'Recent projects',
     noRecentFiles: 'No processed files yet.',
     noRecentProjects: 'No projects saved in SQLite.',
+    settingsTitle: 'Settings & Diagnostics',
+    settingsSub: 'Local configuration, memory limits, external engines, and system status.',
+    save: 'Save',
+    saving: 'Saving...',
+    appearance: 'Appearance & Folders',
+    perfTitle: 'Performance, Security & Backups',
+    updatesTitle: 'Application Updates (GitHub Releases)',
+    latexLibrary: 'LaTeX Package Library (MB)',
+    toggleNav: 'Toggle sidebar',
+    jobQueue: 'Job queue',
+    toggleTheme: 'Toggle theme',
+  },
+  ar: {
+    navStudio: 'الاستوديو',
+    navProcessing: 'المعالجة',
+    navWorkspace: 'مساحة العمل',
+    home: 'الرئيسية',
+    allTools: 'جميع الأدوات',
+    pdf: 'PDF',
+    video: 'الفيديو',
+    audio: 'الصوت',
+    image: 'الصور',
+    office: 'المكتبية',
+    latex: 'LaTeX',
+    batch: 'معالجة جماعية',
+    archive: 'الأرشيف و ZIP',
+    projects: 'مشاريعي',
+    history: 'السجل',
+    system: 'عتاد الحاسوب',
+    settings: 'الإعدادات',
+    searchPlaceholder: 'ابحث عن أداة أو عملية أو مشروع...',
+    localPill: 'محلي',
+    sqliteLocal: 'SQLite محلي',
+    readyIdle: 'جاهز · القائمة خاملة',
+    activeModules: 'وحدة نشطة',
+    updateLabel: 'تحديث',
+    heroKicker: 'معالجة محلية دون إنترنت · دون تتبع',
+    heroTitle: 'استوديو مستندات محلي، سريع ومعياري.',
+    heroLead:
+      'حمّل المحركات التي تحتاجها فقط. تعمل كل أداة محلياً على جهازك مع قائمة مهام محددة وسجل SQLite.',
+    fullCatalog: 'الكتالوج الكامل',
+    quickAccess: 'وصول سريع',
+    workDomains: 'مجالات العمل',
+    topTools: 'الأدوات الرئيسية والأكثر استخداماً',
+    searchResults: 'نتائج البحث',
+    recentFiles: 'آخر الملفات المعالجة',
+    recentProjects: 'المشاريع الأخيرة',
+    noRecentFiles: 'لا توجد ملفات معالجة بعد.',
+    noRecentProjects: 'لا توجد مشاريع محفوظة في SQLite.',
+    settingsTitle: 'الإعدادات والتشخيص',
+    settingsSub: 'الإعدادات المحلية، حدود الذاكرة، المحركات الخارجية وحالة النظام.',
+    save: 'حفظ',
+    saving: 'جارٍ الحفظ...',
+    appearance: 'المظهر والمجلدات',
+    perfTitle: 'الأداء والأمان والنسخ الاحتياطي',
+    updatesTitle: 'تحديثات التطبيق (GitHub Releases)',
+    latexLibrary: 'مكتبة حزم LaTeX (ميغابايت)',
+    toggleNav: 'طي أو توسيع القائمة',
+    jobQueue: 'قائمة المهام',
+    toggleTheme: 'تبديل المظهر',
   },
 } as const;
 
 export type I18nKey = keyof (typeof dict)['fr'];
 
 export function tr(lang: string, key: I18nKey): string {
-  const l: Lang = lang === 'en' ? 'en' : 'fr';
+  const l: Lang = lang === 'en' ? 'en' : lang === 'ar' ? 'ar' : 'fr';
   return dict[l][key];
 }

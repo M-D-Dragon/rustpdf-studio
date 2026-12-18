@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
+  import { tr } from '$lib/stores/i18n';
   import {
     api,
     formatBackendError,
@@ -42,7 +43,7 @@
     }
     draft = {
       updateChannel: 'stable',
-      updateRepo: 'MohamedDaboub/rustpdf-studio',
+      updateRepo: 'M-D-Dragon/rustpdf-studio',
       autoCheckUpdates: true,
       ghostscriptPath: null,
       ...appStore.settings,
@@ -209,9 +210,9 @@
 <div class="settings-page animate-enter">
   <div class="page-head">
     <div>
-      <h1>Paramètres & Diagnostic</h1>
+      <h1>{tr(appStore.language, 'settingsTitle')}</h1>
       <p class="page-sub">
-        Configuration locale, limites mémoire, moteurs externes et état de la plateforme.
+        {tr(appStore.language, 'settingsSub')}
       </p>
     </div>
     <div class="head-actions">
@@ -219,7 +220,7 @@
         <RefreshCw size={15} /> Actualiser le diagnostic
       </button>
       <button type="button" class="btn btn-primary" disabled={saving || !draft} onclick={save}>
-        <Save size={15} /> {saving ? 'Enregistrement...' : 'Enregistrer'}
+        <Save size={15} /> {saving ? tr(appStore.language, 'saving') : tr(appStore.language, 'save')}
       </button>
     </div>
   </div>
@@ -228,7 +229,7 @@
     <div class="settings-grid">
       <!-- General Preferences -->
       <section class="panel card-sec">
-        <h2>Apparence & Dossiers</h2>
+        <h2>{tr(appStore.language, 'appearance')}</h2>
         <div class="form-grid">
           <label class="field">
             <span>Thème de l’interface</span>
@@ -239,10 +240,11 @@
           </label>
 
           <label class="field">
-            <span>Langue</span>
+            <span>Langue / Language / اللغة</span>
             <select class="select" bind:value={draft.language}>
               <option value="fr">Français</option>
               <option value="en">English</option>
+              <option value="ar">العربية (RTL)</option>
             </select>
           </label>
 
@@ -270,10 +272,10 @@
 
       <!-- Performance & Safety Limits -->
       <section class="panel card-sec">
-        <h2>Performance, Sécurité & Sauvegardes</h2>
-        <div class="form-grid">
+        <h2>{tr(appStore.language, 'perfTitle')}</h2>
+        <div class="form-grid perf-grid">
           <label class="field">
-            <span>Taille max PDF/Images (Mo, 0 = illimité ; Vidéo/Audio toujours illimités)</span>
+            <span>Taille max PDF/Images (Mo, 0 = illimité)</span>
             <input class="input tabular-nums" type="number" min="0" max="16384" bind:value={draft.maxFileSizeMb} />
           </label>
 
@@ -298,6 +300,7 @@
             </label>
           </div>
         </div>
+        <p class="sec-note">Les vidéos et l’audio restent toujours sans limite de taille.</p>
       </section>
 
       <!-- External Engines Paths -->
@@ -409,7 +412,7 @@
         <div class="form-grid">
           <label class="field span-2">
             <span>Dépôt GitHub (propriétaire/dépôt)</span>
-            <input class="input font-mono" type="text" placeholder="MohamedDaboub/rustpdf-studio" bind:value={draft.updateRepo} />
+            <input class="input font-mono" type="text" placeholder="M-D-Dragon/rustpdf-studio" bind:value={draft.updateRepo} />
           </label>
 
           <div class="field span-2">
@@ -678,7 +681,15 @@
   .form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    gap: 14px 16px;
+    align-items: end;
+  }
+
+  .perf-grid .checks {
+    align-self: stretch;
+    justify-content: center;
+    gap: 10px;
+    padding-bottom: 2px;
   }
 
   .field {

@@ -765,6 +765,37 @@ export interface LatexCompileResult {
   diagnostics: LatexDiagnosticLine[];
 }
 
+export interface LatexPackageInfo {
+  name: string;
+  category: string;
+  description: string;
+  snippet: string;
+  example: string;
+  sizeMb: number;
+  installed: boolean;
+  engineNote: string;
+}
+
+export interface LatexLibraryReport {
+  compilerName: string | null;
+  kpsewhichAvailable: boolean;
+  localCacheMb: number;
+  totalCatalogSizeMb: number;
+  installedCount: number;
+  totalCount: number;
+  packages: LatexPackageInfo[];
+}
+
+export interface LatexProjectImageItem {
+  filename: string;
+  bytes: number;
+  width: number;
+  height: number;
+  dataUrl: string;
+  includePath: string;
+  snippet: string;
+}
+
 export const api = {
   getModules: () => invoke<ToolModuleDescriptor[]>('get_modules'),
   loadModule: (id: string) => invoke<ToolModuleDescriptor>('load_module', { id }),
@@ -1095,6 +1126,11 @@ export const api = {
       engine,
       projectId,
     }),
+  latexPackageLibrary: () => invoke<LatexLibraryReport>('latex_package_library'),
+  latexProjectImages: (projectId: string) =>
+    invoke<LatexProjectImageItem[]>('latex_project_images', { projectId }),
+  latexExportFolder: (projectId: string, targetDir: string, source: string) =>
+    invoke<string>('latex_export_folder', { projectId, targetDir, source }),
 
   // Phase 8: Batch Queue
   batchRun: (

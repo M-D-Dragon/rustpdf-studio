@@ -325,12 +325,16 @@ pub async fn image_thumbnails(
     let settings = state.current_settings();
     let mut validated = Vec::with_capacity(inputs.len());
     for raw in &inputs {
-        let p = PathValidator::validate_existing_file(raw, settings.max_file_size_mb)?;
-        PathValidator::check_extension(
-            &p,
-            &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
-        )?;
-        validated.push(p);
+        if let Ok(p) = PathValidator::validate_existing_file(raw, settings.max_file_size_mb) {
+            if PathValidator::check_extension(
+                &p,
+                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
+            )
+            .is_ok()
+            {
+                validated.push(p);
+            }
+        }
     }
     let side = max_px.unwrap_or(240);
     tokio::task::spawn_blocking(move || generate_image_thumbnails(&validated, side))

@@ -73,7 +73,7 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
   - **Vidéo & Audio** : `video.merge` (fusion multi-vidéos flux direct / GPU unifié), `video.mute` (retrait audio instantané `-c:v copy -an`), `video.enhance` (désentrelacement `yadif`, débruitage + normalisation EBU R128), `video.subtitles` (extraction SRT/VTT), fondus `afade` et normalisation EBU R128 dans Effets Audio.
   - **PDF Natif Rust** : `pdf.compare` (comparaison texte + visuelle pixel par pixel page par page sans outil externe).
   - **Traitement par lots étendu (14 modes)** : Vidéo (Compression GPU, Mute, Améliorer, Extract Audio), Audio (Conversion + EBU R128), PDF (Compression, Filigrane/Numéros, Chiffrement AES-128, Export Texte), Images (Conversion, Redim/Rotation, Filtres photo, Détourage PNG), Office → PDF.
-- **Mises à jour automatiques Stable & Nightly (`updater` + GitHub Actions)** : vérification des releases GitHub selon le canal choisi (*Stable* ou *Nightly*), notification dans la barre d’état, téléchargement et lancement direct de l’installateur depuis l’application, et workflows CI + Release + Nightly prêts sur GitHub (`MohamedDaboub/rustpdf-studio`).
+- **Mises à jour automatiques Stable & Nightly (`updater` + GitHub Actions)** : vérification des releases GitHub selon le canal choisi (*Stable* ou *Nightly*), notification dans la barre d’état, téléchargement et lancement direct de l’installateur depuis l’application, et workflows CI + Release + Nightly prêts sur GitHub (`M-D-Dragon/rustpdf-studio`).
 
 ---
 
@@ -136,6 +136,18 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
   - **Audit d’espace PDF (`pdf_audit_space`)** : graphique de répartition par catégorie (`Images`, `Polices`, `Contenu`, `Métadonnées`, `Annotations`) dans *Compresser PDF*.
   - **Audit de censures factices (`pdf_audit_redactions`)** : détection des rectangles opaques noirs/blancs ou marques `/Redact` posés au-dessus d’un texte resté extractible dans *Censure & Assainissement*.
 - **Correctif fiabilité mise à jour automatique (`--finish-update`)** : suppression de `DETACHED_PROCESS`, CWD isolé dans `update-helper`, élévation UAC `ShellExecute` pour les MSI Per-Machine (`ALLUSERS=1`), journal `update-helper.log` et `msi-install.log`, et relance GUI garantie après installation.
+
+---
+
+## v0.9.3 — Miniatures & Drag&Drop fiabilisés, FR/EN/AR (RTL), LaTeX Projets/Images & Bibliothèque (Mo) *(Accompli)*
+- **Miniatures `VisualOrderOrganizer` corrigées & optimisées** : normalisation des chemins Windows (`\\?\` vs standard), chargement progressif par lots de 6, encodage JPEG q=80 (~5–10× plus léger et rapide sur 20+ photos) et tolérance aux images illisibles.
+- **Glisser-déposer fiable** : réorganisation HTML5 (`dataTransfer`) compatible WebView2 + dépôt direct de fichiers depuis l’Explorateur Windows.
+- **Traduction complète FR / EN / AR (RTL)** : support natif de l’Arabe (`dir="rtl"`, `border-inline-end`), Français et Anglais dans la navigation, la barre d’état, le tableau de bord et les paramètres.
+- **Correction encodage FR & design Paramètres** : élimination complète des caractères mojibake (`Ã `, `Ã©`, etc.) dans `updater/mod.rs` et `commands/pdf.rs`, lecture/écriture UTF-8 sans BOM dans `scripts/hotfix.ps1`, et alignement parfait (`align-items: end`) dans *Performance, Sécurité & Sauvegardes*.
+- **Dépôt GitHub migré vers `M-D-Dragon/rustpdf-studio`** partout dans le code, les paramètres par défaut, le remote `git` et les tests.
+- **LaTeX Studio complet (façon Overleaf) & Bibliothèque de paquets (Mo)** :
+  - Explorateur de projets LaTeX (`Mes Projets`), dossier **`images/`** par projet avec glisser-déposer, miniatures en direct, insertion 1-clic `\includegraphics[width=0.8\linewidth]{images/...}`, prévisualisation des images dans *Aperçu*, copie automatique dans `images/` à la compilation, et export du dossier complet (`main.tex` + `images/`).
+  - Page **Bibliothèque LaTeX** (accessible dans *LaTeX Studio* et dans la section *LaTeX*) : 27 paquets essentiels classés par catégorie avec **poids en Mo/Ko**, statut `Installé` / `Catalogue` vérifié via `kpsewhich` / Tectonic, taille du cache local Tectonic et insertion `\usepackage{...}` en 1 clic.
 
 ---
 

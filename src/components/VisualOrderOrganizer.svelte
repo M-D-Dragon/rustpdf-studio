@@ -99,33 +99,42 @@
     onchanged?.(files, nextItems);
   }
 
+  function normPath(p: string): string {
+    return p.replace(/^\\\\\?\\/, '').replace(/\\/g, '/').toLowerCase();
+  }
+
   async function hydrateThumbnails(pathsToLoad: string[]) {
     if (pathsToLoad.length === 0) return;
     if (mode === 'image') {
-      try {
-        const res = await api.imageThumbnails(pathsToLoad, 240);
-        const byPath = new Map(res.map((r) => [r.path, r]));
-        items = items.map((it) => {
-          const hit = byPath.get(it.path);
-          return hit
-            ? {
-                ...it,
-                thumbUrl: hit.dataUrl,
-                width: hit.width,
-                height: hit.height,
-                detail: `${hit.width}×${hit.height} px`,
-              }
-            : it;
-        });
-      } catch {
-        // Ignore preview error for unreadable single images
+      const CHUNK = 6;
+      for (let start = 0; start < pathsToLoad.length; start += CHUNK) {
+        const chunk = pathsToLoad.slice(start, start + CHUNK);
+        try {
+          const res = await api.imageThumbnails(chunk, 240);
+          const byPath = new Map(res.map((r) => [normPath(r.path), r]));
+          items = items.map((it) => {
+            const hit = byPath.get(normPath(it.path));
+            return hit
+              ? {
+                  ...it,
+                  thumbUrl: hit.dataUrl,
+                  width: hit.width,
+                  height: hit.height,
+                  detail: `${hit.width}×${hit.height} px`,
+                }
+              : it;
+          });
+        } catch {
+          // Ignore preview error for unreadable single images
+        }
       }
     } else if (mode === 'pdf') {
       for (const p of pathsToLoad) {
         try {
           const pv = await api.pdfPreviewPage(p, 1, 76);
+          const key = normPath(p);
           items = items.map((it) =>
-            it.path === p
+            normPath(it.path) === key
               ? {
                   ...it,
                   thumbUrl: pv.dataUrl,
@@ -143,8 +152,9 @@
           const mi = await api.mediaProbe(p);
           const vStream = mi.streams.find((s) => s.codecType === 'video');
           const resTxt = vStream?.width && vStream?.height ? `${vStream.width}×${vStream.height}` : '';
+          const key = normPath(p);
           items = items.map((it) =>
-            it.path === p
+            normPath(it.path) === key
               ? {
                   ...it,
                   detail: `${mi.durationSec.toFixed(1)}s${resTxt ? ` · ${resTxt}` : ''}`,
@@ -276,19 +286,27 @@
     syncFilesFromItems([]);
   }
 
-  function onCardDragStart(idx: number) {
+  function onCardDragStart(e: DragEvent, idx: number) {
     dragIndex = idx;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(idx));
+    }
   }
 
   function onCardDragOver(e: DragEvent, idx: number) {
     e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
     dragOverIndex = idx;
   }
 
-  function onCardDrop(idx: number) {
-    if (dragIndex !== null && dragIndex !== idx) {
+  function onCardDrop(e: DragEvent, idx: number) {
+    e.preventDefault();
+    const rawFrom = e.dataTransfer?.getData('text/plain');
+    const parsedFrom = rawFrom !== undefined && rawFrom !== '' ? Number(rawFrom) : dragIndex;
+    if (parsedFrom !== null && !Number.isNaN(parsedFrom) && parsedFrom !== idx) {
       const copy = [...items];
-      const [moved] = copy.splice(dragIndex, 1);
+      const [moved] = copy.splice(parsedFrom, 1);
       copy.splice(idx, 0, moved);
       syncFilesFromItems(copy);
     }
@@ -376,9 +394,9 @@
             class:drag-over={dragOverIndex === i && dragIndex !== i}
             draggable="true"
             role="listitem"
-            ondragstart={() => onCardDragStart(i)}
+            ondragstart={(e) => onCardDragStart(e, i)}
             ondragover={(e) => onCardDragOver(e, i)}
-            ondrop={() => onCardDrop(i)}
+            ondrop={(e) => onCardDrop(e, i)}
             ondragend={onCardDragEnd}
           >
             <div class="card-head">

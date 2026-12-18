@@ -17,7 +17,7 @@
     </span>
     <span class="status-chip tabular-nums">
       <Cpu size={12} />
-      {loadedCount} module{loadedCount > 1 ? 's' : ''} actif{loadedCount > 1 ? 's' : ''}
+      {loadedCount} {tr(appStore.language, 'activeModules')}
     </span>
     {#if appStore.updateInfo?.updateAvailable}
       <button
@@ -27,7 +27,7 @@
         title={appStore.updateInfo.statusMessage}
       >
         <Sparkles size={11} />
-        Mise à jour {appStore.updateInfo.latestTag}
+        {tr(appStore.language, 'updateLabel')} {appStore.updateInfo.latestTag}
       </button>
     {/if}
   </div>

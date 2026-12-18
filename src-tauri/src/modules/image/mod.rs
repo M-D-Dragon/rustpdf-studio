@@ -309,19 +309,33 @@ pub fn generate_image_thumbnails(
     let side = max_px.clamp(64, 600);
     let mut out = Vec::with_capacity(inputs.len());
     for p in inputs {
-        let img = image::open(p).map_err(|e| {
-            AppError::Processing(format!("lecture image échouée ({}) : {e}", p.display()))
-        })?;
+        let Ok(img) = image::open(p) else {
+            continue;
+        };
         let orig_w = img.width();
         let orig_h = img.height();
         let thumb = img.thumbnail(side, side);
         let mut buf = Vec::new();
-        thumb
-            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
-            .map_err(|e| AppError::Processing(e.to_string()))?;
-        let data_url = format!("data:image/png;base64,{}", encode_base64(&buf));
+        let has_alpha = thumb.color().has_alpha();
+        let mime = if has_alpha {
+            if thumb
+                .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+                .is_err()
+            {
+                continue;
+            }
+            "image/png"
+        } else {
+            let rgb = thumb.to_rgb8();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+            if enc.encode_image(&rgb).is_err() {
+                continue;
+            }
+            "image/jpeg"
+        };
+        let data_url = format!("data:{mime};base64,{}", encode_base64(&buf));
         out.push(ImageThumbnailInfo {
-            path: p.to_string_lossy().to_string(),
+            path: crate::storage::clean_display_path(p),
             width: orig_w,
             height: orig_h,
             data_url,
@@ -689,6 +703,9 @@ mod tests {
 
         let thumbs = generate_image_thumbnails(&[src_path, out_jpg], 120).unwrap();
         assert_eq!(thumbs.len(), 2);
-        assert!(thumbs[0].data_url.starts_with("data:image/png;base64,"));
+        assert!(
+            thumbs[0].data_url.starts_with("data:image/jpeg;base64,")
+                || thumbs[0].data_url.starts_with("data:image/png;base64,")
+        );
     }
 }

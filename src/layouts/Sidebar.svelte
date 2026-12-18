@@ -82,7 +82,7 @@
   .sidebar {
     width: var(--sidebar-width);
     background: var(--bg-surface);
-    border-right: 1px solid var(--border-subtle);
+    border-inline-end: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
     flex-shrink: 0;

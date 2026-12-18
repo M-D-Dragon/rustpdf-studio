@@ -123,6 +123,9 @@ pub fn run() {
             commands::latex::latex_status,
             commands::latex::latex_templates,
             commands::latex::latex_compile,
+            commands::latex::latex_package_library,
+            commands::latex::latex_project_images,
+            commands::latex::latex_export_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RustPDF Studio");

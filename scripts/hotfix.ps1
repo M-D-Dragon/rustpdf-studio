@@ -22,30 +22,36 @@ $tag = "v$Version"
 
 Write-Host "==> Mode Hotfix Rapide : version affichée v$Version (crate $threePart)" -ForegroundColor Cyan
 
+function Read-Utf8Text {
+  param([string]$RelPath)
+  $abs = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $RelPath))
+  return [System.IO.File]::ReadAllText($abs, [System.Text.UTF8Encoding]::new($false))
+}
+
 function Write-Utf8NoBom {
   param([string]$RelPath, [string]$Text)
   $abs = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $RelPath))
   [System.IO.File]::WriteAllText($abs, $Text, [System.Text.UTF8Encoding]::new($false))
 }
 
-# 1. Mise à jour synchronisée des fichiers de version (sans BOM UTF-8)
-$pkg = Get-Content "package.json" -Raw
+# 1. Mise à jour synchronisée des fichiers de version (lecture + écriture UTF-8 sans BOM)
+$pkg = Read-Utf8Text "package.json"
 $pkg = $pkg -replace '"version"\s*:\s*"[^"]+"', "`"version`": `"$threePart`""
 Write-Utf8NoBom "package.json" $pkg
 
-$cargo = Get-Content "src-tauri/Cargo.toml" -Raw
+$cargo = Read-Utf8Text "src-tauri/Cargo.toml"
 $cargo = $cargo -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$threePart`""
 Write-Utf8NoBom "src-tauri/Cargo.toml" $cargo
 
-$tconf = Get-Content "src-tauri/tauri.conf.json" -Raw
+$tconf = Read-Utf8Text "src-tauri/tauri.conf.json"
 $tconf = $tconf -replace '"version"\s*:\s*"[^"]+"', "`"version`": `"$threePart`""
 Write-Utf8NoBom "src-tauri/tauri.conf.json" $tconf
 
-$upd = Get-Content "src-tauri/src/updater/mod.rs" -Raw
+$upd = Read-Utf8Text "src-tauri/src/updater/mod.rs"
 $upd = $upd -replace 'pub const APP_DISPLAY_VERSION:\s*&str\s*=\s*"[^"]+"', "pub const APP_DISPLAY_VERSION: &str = `"$Version`""
 Write-Utf8NoBom "src-tauri/src/updater/mod.rs" $upd
 
-$wf = Get-Content ".github/workflows/release.yml" -Raw
+$wf = Read-Utf8Text ".github/workflows/release.yml"
 $wf = $wf -replace "default:\s*'v[^']+'", "default: '$tag'"
 $wf = $wf -replace "\(ex:\s*v[^\)]+\)", "(ex: $tag)"
 Write-Utf8NoBom ".github/workflows/release.yml" $wf

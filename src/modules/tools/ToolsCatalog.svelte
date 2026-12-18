@@ -3,6 +3,7 @@
   import type { ModuleCategory } from '$lib/services/tauri';
   import ToolCard from '$lib/components/ToolCard.svelte';
   import { Search, Info } from 'lucide-svelte';
+  import LatexLibraryView from '$lib/modules/latex/LatexLibraryView.svelte';
 
   let { categoryFilter = null }: { categoryFilter?: ModuleCategory | null } = $props();
   let query = $state('');
@@ -129,6 +130,11 @@
         <ToolCard {tool} onopen={(id) => appStore.openTool(id)} />
       {/each}
     </div>
+    {#if categoryFilter === 'latex'}
+      <section class="panel" style="padding: 18px;">
+        <LatexLibraryView />
+      </section>
+    {/if}
   {/if}
 </div>
 

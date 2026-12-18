@@ -1,4 +1,4 @@
-﻿use crate::errors::{AppError, AppResult};
+use crate::errors::{AppError, AppResult};
 use crate::jobs::{JobStatus, JobUpdate};
 use crate::modules::pdf::audit::{
     audit_faux_redactions, audit_pdf_space, FauxRedactionReport, PdfSpaceAuditReport,
@@ -117,7 +117,7 @@ pub async fn pdf_merge(
                 JobUpdate {
                     status: JobStatus::Completed,
                     progress: 100,
-                    message: format!("{page_count} pages fusionnÃ©es"),
+                    message: format!("{page_count} pages fusionnées"),
                     output_path: Some(out_str.clone()),
                     error_message: None,
                 },
@@ -136,7 +136,7 @@ pub async fn pdf_merge(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -196,7 +196,7 @@ pub async fn pdf_split(
                 JobUpdate {
                     status: JobStatus::Completed,
                     progress: 100,
-                    message: format!("{} fichier(s) gÃ©nÃ©rÃ©(s)", files.len()),
+                    message: format!("{} fichier(s) généré(s)", files.len()),
                     output_path: files.first().cloned(),
                     error_message: None,
                 },
@@ -214,7 +214,7 @@ pub async fn pdf_split(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -295,7 +295,7 @@ pub async fn pdf_organize(
                 JobUpdate {
                     status: JobStatus::Completed,
                     progress: 100,
-                    message: "PDF mis Ã  jour".into(),
+                    message: "PDF mis à jour".into(),
                     output_path: Some(out_str.clone()),
                     error_message: None,
                 },
@@ -314,7 +314,7 @@ pub async fn pdf_organize(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -411,7 +411,7 @@ pub async fn pdf_compress(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -447,7 +447,7 @@ pub async fn pdf_stamp(
 
     let (job, token) = state
         .jobs
-        .register_job("pdf.watermark", "Filigrane & NumÃ©ros de page");
+        .register_job("pdf.watermark", "Filigrane & Numéros de page");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
 
@@ -489,7 +489,7 @@ pub async fn pdf_stamp(
                 JobUpdate {
                     status: JobStatus::Completed,
                     progress: 100,
-                    message: "Annotations appliquÃ©es".into(),
+                    message: "Annotations appliquées".into(),
                     output_path: Some(out_str.clone()),
                     error_message: None,
                 },
@@ -508,7 +508,7 @@ pub async fn pdf_stamp(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -741,7 +741,7 @@ pub async fn pdf_redact(
                     status: JobStatus::Completed,
                     progress: 100,
                     message: format!(
-                        "{} terme(s) censurÃ©(s), {} objet(s) cachÃ©s purgÃ©s",
+                        "{} terme(s) censuré(s), {} objet(s) cachés purgés",
                         report.terms_redacted, report.hidden_items_removed
                     ),
                     output_path: Some(out_str.clone()),
@@ -758,7 +758,7 @@ pub async fn pdf_redact(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -827,7 +827,7 @@ pub async fn pdf_sign(
                 JobUpdate {
                     status: JobStatus::Completed,
                     progress: 100,
-                    message: "PDF signÃ© avec empreinte SHA-256".into(),
+                    message: "PDF signé avec empreinte SHA-256".into(),
                     output_path: Some(out_str.clone()),
                     error_message: None,
                 },
@@ -846,7 +846,7 @@ pub async fn pdf_sign(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
@@ -920,7 +920,7 @@ pub async fn pdf_to_images(
 
     let (job, token) = state
         .jobs
-        .register_job("pdf.to_images", "Rendu PDF â†’ Images");
+        .register_job("pdf.to_images", "Rendu PDF → Images");
     let jobs = state.jobs.clone();
     let _permit = jobs.acquire_slot().await;
 
@@ -980,7 +980,7 @@ pub async fn pdf_to_images(
                 JobUpdate {
                     status: JobStatus::Failed,
                     progress: 0,
-                    message: "Ã‰chec".into(),
+                    message: "Échec".into(),
                     output_path: None,
                     error_message: Some(err.to_string()),
                 },
