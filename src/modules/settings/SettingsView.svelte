@@ -43,7 +43,7 @@
     }
     draft = {
       updateChannel: 'stable',
-      updateRepo: 'M-D-Dragon/rustpdf-studio',
+      updateRepo: 'MohamedDaboub/rustpdf-studio',
       autoCheckUpdates: true,
       ghostscriptPath: null,
       ...appStore.settings,
@@ -100,6 +100,19 @@
       appStore.notify('error', 'Vérification moteurs impossible', formatBackendError(err));
     } finally {
       checkingEngineUpdates = false;
+    }
+  }
+
+  async function upgradeAllDetectedEngines() {
+    const targets = (appStore.diagnostics?.engines ?? []).filter(
+      (e) => e.available && e.installMethod !== 'manual'
+    );
+    if (targets.length === 0) {
+      appStore.notify('info', 'Aucun moteur externe éligible à mettre à jour');
+      return;
+    }
+    for (const eng of targets) {
+      await installOrUpgradeEngine(eng.id, true);
     }
   }
 
@@ -241,7 +254,15 @@
 
           <label class="field">
             <span>Langue / Language / اللغة</span>
-            <select class="select" bind:value={draft.language}>
+            <select
+              class="select"
+              bind:value={draft.language}
+              onchange={() => {
+                if (draft) {
+                  appStore.applyLanguage(draft.language);
+                }
+              }}
+            >
               <option value="fr">Français</option>
               <option value="en">English</option>
               <option value="ar">العربية (RTL)</option>
@@ -412,7 +433,7 @@
         <div class="form-grid">
           <label class="field span-2">
             <span>Dépôt GitHub (propriétaire/dépôt)</span>
-            <input class="input font-mono" type="text" placeholder="M-D-Dragon/rustpdf-studio" bind:value={draft.updateRepo} />
+            <input class="input font-mono" type="text" placeholder="MohamedDaboub/rustpdf-studio" bind:value={draft.updateRepo} />
           </label>
 
           <div class="field span-2">
@@ -512,6 +533,15 @@
           >
             <ArrowUpCircle size={14} />
             {checkingEngineUpdates ? 'Scan mises à jour...' : 'Vérifier mises à jour moteurs'}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            disabled={busyEngineId !== null}
+            onclick={upgradeAllDetectedEngines}
+          >
+            <RefreshCw size={14} />
+            {busyEngineId ? 'Mise à jour...' : 'Tout mettre à jour'}
           </button>
           <button type="button" class="btn btn-secondary" disabled={cleaning} onclick={cleanTemp}>
             <Trash2 size={14} /> {cleaning ? 'Nettoyage...' : 'Nettoyer le dossier temporaire'}

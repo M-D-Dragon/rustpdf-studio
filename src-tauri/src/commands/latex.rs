@@ -1,5 +1,7 @@
 use crate::errors::{AppError, AppResult};
-use crate::modules::latex::packages::{build_latex_library_report, LatexLibraryReport};
+use crate::modules::latex::packages::{
+    build_latex_library_report, manage_latex_package, LatexLibraryReport,
+};
 use crate::modules::latex::templates::{builtin_templates, LatexTemplate};
 use crate::modules::latex::{
     compile_latex, detect_latex_status, export_latex_project_folder, list_project_image_previews,
@@ -26,6 +28,20 @@ pub async fn latex_package_library(state: State<'_, AppState>) -> AppResult<Late
     tokio::task::spawn_blocking(move || build_latex_library_report(&settings))
         .await
         .map_err(|e| AppError::Processing(e.to_string()))
+}
+
+#[tauri::command]
+pub async fn latex_install_package(name: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || manage_latex_package(&name, true))
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn latex_uninstall_package(name: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || manage_latex_package(&name, false))
+        .await
+        .map_err(|e| AppError::Processing(e.to_string()))?
 }
 
 #[tauri::command]

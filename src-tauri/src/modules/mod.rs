@@ -382,7 +382,7 @@ fn catalog_descriptors() -> Vec<ToolModuleDescriptor> {
         desc(DescSpec {
             id: "audio.effects",
             name: "Effets Audio",
-            description: "Volume, vitesse, normalisation EBU R128 et lecture inversée.",
+            description: "Volume, vitesse, réduction de bruit, clarté voix, boost basses, silences, Mono/Stéréo et inversion.",
             category: Audio,
             icon: "SlidersHorizontal",
             dependencies: &["FFmpeg"],

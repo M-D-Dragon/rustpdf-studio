@@ -81,6 +81,16 @@ pub struct AudioOptions {
     pub fade_in_sec: Option<f64>,
     #[serde(default)]
     pub fade_out_sec: Option<f64>,
+    #[serde(default)]
+    pub noise_reduce: Option<bool>,
+    #[serde(default)]
+    pub voice_clarity: Option<bool>,
+    #[serde(default)]
+    pub bass_boost: Option<bool>,
+    #[serde(default)]
+    pub trim_silence: Option<bool>,
+    #[serde(default)]
+    pub channels: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -608,6 +618,24 @@ pub fn build_audio_filters_with_duration(opts: &AudioOptions, clip_dur_sec: f64)
     if opts.reverse.unwrap_or(false) {
         chain.push("areverse".to_string());
     }
+    if opts.noise_reduce.unwrap_or(false) {
+        chain.push("afftdn=nf=-25".to_string());
+    }
+    if opts.voice_clarity.unwrap_or(false) {
+        chain.push(
+            "highpass=f=80,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3:attack=10:release=120"
+                .to_string(),
+        );
+    }
+    if opts.bass_boost.unwrap_or(false) {
+        chain.push("bass=g=5:f=110".to_string());
+    }
+    if opts.trim_silence.unwrap_or(false) {
+        chain.push(
+            "silenceremove=start_periods=1:start_threshold=-40dB:stop_periods=-1:stop_duration=0.6:stop_threshold=-40dB"
+                .to_string(),
+        );
+    }
     if chain.is_empty() {
         None
     } else {
@@ -681,6 +709,9 @@ where
     }
     if let Some(af) = build_audio_filters_with_duration(opts, duration) {
         args.extend(["-af".into(), af]);
+    }
+    if let Some(ch) = opts.channels.filter(|&c| c == 1 || c == 2) {
+        args.extend(["-ac".into(), ch.to_string()]);
     }
 
     if let Some(kbps) = opts.bitrate_kbps {
@@ -2033,6 +2064,11 @@ mod tests {
             normalize: Some(true),
             fade_in_sec: Some(1.5),
             fade_out_sec: None,
+            noise_reduce: Some(true),
+            voice_clarity: Some(true),
+            bass_boost: Some(true),
+            trim_silence: Some(true),
+            channels: Some(1),
         })
         .unwrap();
         assert!(af.contains("loudnorm="));
@@ -2040,5 +2076,9 @@ mod tests {
         assert!(af.contains("atempo=1.25"));
         assert!(af.contains("afade=t=in"));
         assert!(af.contains("areverse"));
+        assert!(af.contains("afftdn="));
+        assert!(af.contains("acompressor="));
+        assert!(af.contains("bass="));
+        assert!(af.contains("silenceremove="));
     }
 }

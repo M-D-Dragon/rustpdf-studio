@@ -619,6 +619,11 @@ export interface AudioOptions {
   normalize?: boolean | null;
   fadeInSec?: number | null;
   fadeOutSec?: number | null;
+  noiseReduce?: boolean | null;
+  voiceClarity?: boolean | null;
+  bassBoost?: boolean | null;
+  trimSilence?: boolean | null;
+  channels?: number | null;
 }
 
 export interface VideoOptions {
@@ -778,6 +783,7 @@ export interface LatexPackageInfo {
 
 export interface LatexLibraryReport {
   compilerName: string | null;
+  packageManager?: string | null;
   kpsewhichAvailable: boolean;
   localCacheMb: number;
   totalCatalogSizeMb: number;
@@ -1127,6 +1133,8 @@ export const api = {
       projectId,
     }),
   latexPackageLibrary: () => invoke<LatexLibraryReport>('latex_package_library'),
+  latexInstallPackage: (name: string) => invoke<string>('latex_install_package', { name }),
+  latexUninstallPackage: (name: string) => invoke<string>('latex_uninstall_package', { name }),
   latexProjectImages: (projectId: string) =>
     invoke<LatexProjectImageItem[]>('latex_project_images', { projectId }),
   latexExportFolder: (projectId: string, targetDir: string, source: string) =>

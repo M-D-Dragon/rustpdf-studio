@@ -124,6 +124,8 @@ pub fn run() {
             commands::latex::latex_templates,
             commands::latex::latex_compile,
             commands::latex::latex_package_library,
+            commands::latex::latex_install_package,
+            commands::latex::latex_uninstall_package,
             commands::latex::latex_project_images,
             commands::latex::latex_export_folder,
         ])

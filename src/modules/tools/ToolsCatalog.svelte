@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore } from '$lib/stores/app.svelte';
+  import { tr } from '$lib/stores/i18n';
   import type { ModuleCategory } from '$lib/services/tauri';
   import ToolCard from '$lib/components/ToolCard.svelte';
   import { Search, Info } from 'lucide-svelte';
@@ -87,19 +88,19 @@
 <div class="catalog animate-enter">
   <div class="catalog-head">
     <div>
-      <h1>{categoryFilter ? categoryMeta[categoryFilter]?.title : 'Tous les outils'}</h1>
+      <h1>{categoryFilter ? categoryMeta[categoryFilter]?.title : tr(appStore.language, 'allTools')}</h1>
       <p class="catalog-sub">
         {#if categoryFilter && categoryMeta[categoryFilter]}
           {categoryMeta[categoryFilter].guide}
         {:else}
-          Chaque outil a sa propre carte dédiée : cliquez sur l’action souhaitée pour ouvrir uniquement ses options.
+          {tr(appStore.language, 'heroLead')}
         {/if}
       </p>
     </div>
 
     <div class="catalog-search">
       <Search size={15} />
-      <input bind:value={query} type="text" placeholder="Rechercher un outil (ex: compresser, gif, 720p...)" />
+      <input bind:value={query} type="text" placeholder={tr(appStore.language, 'searchPlaceholder')} />
     </div>
   </div>
 

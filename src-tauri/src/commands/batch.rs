@@ -465,6 +465,11 @@ pub async fn batch_run(
                     normalize: options.normalize,
                     fade_in_sec: None,
                     fade_out_sec: None,
+                    noise_reduce: None,
+                    voice_clarity: None,
+                    bass_boost: None,
+                    trim_silence: None,
+                    channels: None,
                 };
                 process_audio(
                     std::slice::from_ref(in_path),

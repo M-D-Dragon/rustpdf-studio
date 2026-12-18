@@ -91,7 +91,7 @@ pub async fn save_settings(
     if !new_settings.update_repo.trim().is_empty() {
         new_settings.update_repo = validate_repo_slug(&new_settings.update_repo)?;
     } else {
-        new_settings.update_repo = "M-D-Dragon/rustpdf-studio".to_string();
+        new_settings.update_repo = "MohamedDaboub/rustpdf-studio".to_string();
     }
 
     if !new_settings.output_dir.trim().is_empty() {

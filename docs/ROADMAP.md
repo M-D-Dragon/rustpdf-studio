@@ -73,7 +73,7 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
   - **Vidéo & Audio** : `video.merge` (fusion multi-vidéos flux direct / GPU unifié), `video.mute` (retrait audio instantané `-c:v copy -an`), `video.enhance` (désentrelacement `yadif`, débruitage + normalisation EBU R128), `video.subtitles` (extraction SRT/VTT), fondus `afade` et normalisation EBU R128 dans Effets Audio.
   - **PDF Natif Rust** : `pdf.compare` (comparaison texte + visuelle pixel par pixel page par page sans outil externe).
   - **Traitement par lots étendu (14 modes)** : Vidéo (Compression GPU, Mute, Améliorer, Extract Audio), Audio (Conversion + EBU R128), PDF (Compression, Filigrane/Numéros, Chiffrement AES-128, Export Texte), Images (Conversion, Redim/Rotation, Filtres photo, Détourage PNG), Office → PDF.
-- **Mises à jour automatiques Stable & Nightly (`updater` + GitHub Actions)** : vérification des releases GitHub selon le canal choisi (*Stable* ou *Nightly*), notification dans la barre d’état, téléchargement et lancement direct de l’installateur depuis l’application, et workflows CI + Release + Nightly prêts sur GitHub (`M-D-Dragon/rustpdf-studio`).
+- **Mises à jour automatiques Stable & Nightly (`updater` + GitHub Actions)** : vérification des releases GitHub selon le canal choisi (*Stable* ou *Nightly*), notification dans la barre d’état, téléchargement et lancement direct de l’installateur depuis l’application, et workflows CI + Release + Nightly prêts sur GitHub (`MohamedDaboub/rustpdf-studio`).
 
 ---
 
@@ -136,6 +136,17 @@ Cette feuille de route suit l’évolution modulaire de **RustPDF Studio** en pr
   - **Audit d’espace PDF (`pdf_audit_space`)** : graphique de répartition par catégorie (`Images`, `Polices`, `Contenu`, `Métadonnées`, `Annotations`) dans *Compresser PDF*.
   - **Audit de censures factices (`pdf_audit_redactions`)** : détection des rectangles opaques noirs/blancs ou marques `/Redact` posés au-dessus d’un texte resté extractible dans *Censure & Assainissement*.
 - **Correctif fiabilité mise à jour automatique (`--finish-update`)** : suppression de `DETACHED_PROCESS`, CWD isolé dans `update-helper`, élévation UAC `ShellExecute` pour les MSI Per-Machine (`ALLUSERS=1`), journal `update-helper.log` et `msi-install.log`, et relance GUI garantie après installation.
+
+---
+
+## v0.9.3.1 — Compression PDF iLovePDF Réelle (fix `\\?\`), Drag&Drop Pointeur, Langue Live FR/EN/AR, LaTeX Install/Aperçus & Audio Pro *(Accompli)*
+- **Correctif majeur Compression PDF (`64 Mo → ultra-léger`)** : suppression du préfixe Windows `\\?\` qui faisait échouer silencieusement Ghostscript (`/undefinedfilename`), ajout de `-dPassThroughJPEGImages=false`, seuils `-dColorImageDownsampleThreshold=1.0`, `-dColorImageFilter=/DCTEncode`, et profils calibrés (`extreme` 72 DPI Q38, `recommended` 120 DPI Q55, `low` 200 DPI Q80).
+- **Changement de langue en direct FR / EN / AR (RTL)** : application instantanée dès la sélection dans *Paramètres* (`appStore.applyLanguage`) et traduction étendue dans *Catalogue*, *Accueil*, *Navigation* et *Paramètres*.
+- **Dépôt GitHub aligné sur `MohamedDaboub/rustpdf-studio`**.
+- **Réorganisation par glisser-déposer pointeur (`VisualOrderOrganizer`)** : clic maintenu → déplacement fluide de n’importe quelle carte vers n’importe quel index (compatible Tauri WebView2) avec indicateur flottant et surbrillance de la cible.
+- **Bibliothèque LaTeX améliorée** : aperçus visuels SVG hors ligne du rendu de chaque famille de paquets + **installation et suppression** directe des paquets (`mpm` MiKTeX / `tlmgr` TeX Live) avec **boîte de confirmation Oui/Non et avertissement**.
+- **Audio enrichi** : réduction de bruit (`afftdn`), clarté voix/podcast (`acompressor` + filtres), boost basses, suppression des silences (`silenceremove`) et mode Mono/Stéréo.
+- **Moteurs externes détectés** : bouton *Mettre à jour* plus clair et bouton *Tout mettre à jour* dans *Paramètres*.
 
 ---
 

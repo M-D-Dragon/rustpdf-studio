@@ -1199,18 +1199,23 @@ where
     };
 
     let low = level.to_ascii_lowercase();
-    let (preset_arg, dpi_c, dpi_m, jpeg_q) = match low.as_str() {
-        "extreme" | "ultra" | "strong" => ("/screen", "72", "150", "45"),
-        "low" | "light" => ("/printer", "240", "300", "85"),
-        _ => ("/ebook", "150", "300", "65"),
+    let (preset_arg, dpi_c, dpi_m, jpeg_q, color_strat) = match low.as_str() {
+        "extreme" | "ultra" | "strong" => ("/screen", "72", "150", "38", "/sRGB"),
+        "low" | "light" => ("/printer", "200", "300", "80", "/LeaveColorUnchanged"),
+        _ => ("/ebook", "120", "200", "55", "/LeaveColorUnchanged"),
     };
 
     on_progress(
         68,
-        format!("Optimisation polices & flux Ghostscript ({preset_arg})..."),
+        format!("Optimisation polices & images Ghostscript ({preset_arg})..."),
     );
 
+    // Strip Windows `\\?\` verbatim prefix — Ghostscript fails with /undefinedfilename on verbatim paths!
+    let gs_in_str = crate::storage::clean_display_path(input);
+    let gs_out_str = crate::storage::clean_display_path(&gs_out);
+
     let mut gs_valid_bytes: Option<u64> = None;
+    let mut gs_err_note: Option<String> = None;
     if let Some(gs) = gs_bin {
         let args_clean: Vec<std::ffi::OsString> = vec![
             "-sDEVICE=pdfwrite".into(),
@@ -1219,20 +1224,30 @@ where
             "-dNOPAUSE".into(),
             "-dQUIET".into(),
             "-dBATCH".into(),
+            "-dSAFER".into(),
             "-dDetectDuplicateImages=true".into(),
             "-dCompressFonts=true".into(),
             "-dSubsetFonts=true".into(),
+            "-dPassThroughJPEGImages=false".into(),
+            "-dAutoFilterColorImages=false".into(),
+            "-dColorImageFilter=/DCTEncode".into(),
+            "-dAutoFilterGrayImages=false".into(),
+            "-dGrayImageFilter=/DCTEncode".into(),
+            format!("-dColorConversionStrategy={color_strat}").into(),
             "-dDownsampleColorImages=true".into(),
             "-dColorImageDownsampleType=/Bicubic".into(),
+            "-dColorImageDownsampleThreshold=1.0".into(),
             format!("-dColorImageResolution={dpi_c}").into(),
             "-dDownsampleGrayImages=true".into(),
             "-dGrayImageDownsampleType=/Bicubic".into(),
+            "-dGrayImageDownsampleThreshold=1.0".into(),
             format!("-dGrayImageResolution={dpi_c}").into(),
             "-dDownsampleMonoImages=true".into(),
+            "-dMonoImageDownsampleThreshold=1.0".into(),
             format!("-dMonoImageResolution={dpi_m}").into(),
             format!("-dJPEGQ={jpeg_q}").into(),
-            format!("-sOutputFile={}", gs_out.display()).into(),
-            input.as_os_str().to_os_string(),
+            format!("-sOutputFile={gs_out_str}").into(),
+            gs_in_str.into(),
         ];
         let mut gs_cmd = Command::new(gs);
         #[cfg(windows)]
@@ -1241,8 +1256,8 @@ where
         }
         gs_cmd.args(&args_clean);
 
-        if let Ok(st) = gs_cmd.status() {
-            if st.success() {
+        match gs_cmd.output() {
+            Ok(out) if out.status.success() => {
                 if let Ok(meta) = std::fs::metadata(&gs_out) {
                     if meta.len() > 256
                         && load_pdf(&gs_out)
@@ -1253,8 +1268,18 @@ where
                     }
                 }
             }
+            Ok(out) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr);
+                if !err_txt.trim().is_empty() {
+                    gs_err_note = Some(err_txt.trim().lines().next().unwrap_or("").to_string());
+                }
+            }
+            Err(e) => {
+                gs_err_note = Some(e.to_string());
+            }
         }
     }
+    let _ = gs_err_note;
 
     let rust_bytes = rust_report
         .as_ref()

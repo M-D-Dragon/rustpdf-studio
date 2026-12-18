@@ -30,7 +30,7 @@ fn default_update_channel() -> String {
 }
 
 fn default_update_repo() -> String {
-    "M-D-Dragon/rustpdf-studio".to_string()
+    "MohamedDaboub/rustpdf-studio".to_string()
 }
 
 fn default_true() -> bool {

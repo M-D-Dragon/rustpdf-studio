@@ -1,4 +1,5 @@
 use crate::config::{resolve_binary, AppSettings};
+use crate::errors::{AppError, AppResult};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::Path;
@@ -24,6 +25,7 @@ pub struct LatexPackageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct LatexLibraryReport {
     pub compiler_name: Option<String>,
+    pub package_manager: Option<String>,
     pub kpsewhich_available: bool,
     pub local_cache_mb: f64,
     pub total_catalog_size_mb: f64,
@@ -363,6 +365,15 @@ pub fn build_latex_library_report(settings: &AppSettings) -> LatexLibraryReport 
         HashSet::new()
     };
     let has_tectonic = status.tectonic_path.is_some();
+    let package_manager = if resolve_binary(None, &["mpm"]).is_some() {
+        Some("miktex".to_string())
+    } else if resolve_binary(None, &["tlmgr"]).is_some() {
+        Some("texlive".to_string())
+    } else if has_tectonic {
+        Some("tectonic".to_string())
+    } else {
+        None
+    };
 
     let mut total_size = 0.0;
     let mut installed_count = 0usize;
@@ -390,6 +401,7 @@ pub fn build_latex_library_report(settings: &AppSettings) -> LatexLibraryReport 
 
     LatexLibraryReport {
         compiler_name: status.preferred,
+        package_manager,
         kpsewhich_available: kpse.is_some(),
         local_cache_mb: measure_local_tex_cache_mb(),
         total_catalog_size_mb: (total_size * 10.0).round() / 10.0,
@@ -397,4 +409,89 @@ pub fn build_latex_library_report(settings: &AppSettings) -> LatexLibraryReport 
         total_count: packages.len(),
         packages,
     }
+}
+
+fn validate_latex_pkg_name(name: &str) -> AppResult<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AppError::Validation(format!(
+            "Nom de paquet LaTeX invalide : '{name}'"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn manage_latex_package(pkg_name: &str, install: bool) -> AppResult<String> {
+    let safe_name = validate_latex_pkg_name(pkg_name)?;
+    if let Some(mpm) = resolve_binary(None, &["mpm"]) {
+        let mut cmd = Command::new(mpm);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        let flag = if install {
+            format!("--install={safe_name}")
+        } else {
+            format!("--uninstall={safe_name}")
+        };
+        cmd.args(["--verbose", &flag]);
+        let out = cmd
+            .output()
+            .map_err(|e| AppError::Processing(format!("lancement mpm échoué : {e}")))?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() {
+            return Err(AppError::Processing(format!(
+                "Échec MiKTeX ({safe_name}) : {}",
+                combined.trim().lines().last().unwrap_or("erreur inconnue")
+            )));
+        }
+        return Ok(if install {
+            format!("Paquet '{safe_name}' installé via MiKTeX (mpm).")
+        } else {
+            format!("Paquet '{safe_name}' supprimé via MiKTeX (mpm).")
+        });
+    }
+
+    if let Some(tlmgr) = resolve_binary(None, &["tlmgr"]) {
+        let mut cmd = Command::new(tlmgr);
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        let action = if install { "install" } else { "remove" };
+        cmd.args([action, &safe_name]);
+        let out = cmd
+            .output()
+            .map_err(|e| AppError::Processing(format!("lancement tlmgr échoué : {e}")))?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() {
+            return Err(AppError::Processing(format!(
+                "Échec TeX Live ({safe_name}) : {}",
+                combined.trim().lines().last().unwrap_or("erreur inconnue")
+            )));
+        }
+        return Ok(if install {
+            format!("Paquet '{safe_name}' installé via TeX Live (tlmgr).")
+        } else {
+            format!("Paquet '{safe_name}' supprimé via TeX Live (tlmgr).")
+        });
+    }
+
+    Err(AppError::MissingEngine {
+        engine: "Gestionnaire de paquets LaTeX (MiKTeX mpm ou TeX Live tlmgr)".into(),
+        install_hint: "winget install MiKTeX.MiKTeX  (Tectonic télécharge automatiquement les paquets à la compilation)".into(),
+    })
 }

@@ -81,6 +81,11 @@
   let normalizeAudio = $state(false);
   let fadeInSec = $state(0);
   let fadeOutSec = $state(0);
+  let noiseReduce = $state(false);
+  let voiceClarity = $state(false);
+  let bassBoost = $state(false);
+  let trimSilence = $state(false);
+  let audioChannels = $state<number | null>(null);
 
   // Video opts
   let videoOp = $state('compress');
@@ -729,6 +734,11 @@
             normalize: effectiveAudioOp === 'effects' ? normalizeAudio : null,
             fadeInSec: effectiveAudioOp === 'effects' && fadeInSec > 0 ? fadeInSec : null,
             fadeOutSec: effectiveAudioOp === 'effects' && fadeOutSec > 0 ? fadeOutSec : null,
+            noiseReduce: effectiveAudioOp === 'effects' ? noiseReduce : null,
+            voiceClarity: effectiveAudioOp === 'effects' ? voiceClarity : null,
+            bassBoost: effectiveAudioOp === 'effects' ? bassBoost : null,
+            trimSilence: effectiveAudioOp === 'effects' ? trimSilence : null,
+            channels: audioChannels,
           },
           useReplace,
           tool.id
@@ -1081,9 +1091,33 @@
               <span>Fondu sortie (s)</span>
               <input class="input tabular-nums" type="number" min="0" max="15" step="0.5" bind:value={fadeOutSec} />
             </label>
+            <label class="field">
+              <span>Canaux audio</span>
+              <select class="select" bind:value={audioChannels}>
+                <option value={null}>Conserver d’origine</option>
+                <option value={1}>Mono (voix / fichier léger)</option>
+                <option value={2}>Stéréo (2 canaux)</option>
+              </select>
+            </label>
             <label class="check">
               <input type="checkbox" bind:checked={normalizeAudio} />
               <span>Normaliser le volume (EBU R128)</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={noiseReduce} />
+              <span>Réduction de bruit de fond (afftdn)</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={voiceClarity} />
+              <span>Clarté Voix / Podcast (EQ + Compresseur)</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={bassBoost} />
+              <span>Boost Basses (+5 dB @110 Hz)</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" bind:checked={trimSilence} />
+              <span>Couper les silences automatiquement</span>
             </label>
             <label class="check">
               <input type="checkbox" bind:checked={reverseAudio} />

@@ -71,6 +71,11 @@
   let draggingDrop = $state(false);
   let dragIndex = $state<number | null>(null);
   let dragOverIndex = $state<number | null>(null);
+  let pointerDragging = $state(false);
+  let pointerStartX = 0;
+  let pointerStartY = 0;
+  let ghostX = $state(0);
+  let ghostY = $state(0);
   let previewIndex = $state(0);
   let autoNaturalSort = $state(true);
   let uidCounter = 0;
@@ -286,37 +291,54 @@
     syncFilesFromItems([]);
   }
 
-  function onCardDragStart(e: DragEvent, idx: number) {
+  function startPointerDrag(e: PointerEvent, idx: number) {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button:not(.card-thumb), input, textarea, select, label')) return;
     dragIndex = idx;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', String(idx));
-    }
-  }
-
-  function onCardDragOver(e: DragEvent, idx: number) {
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
     dragOverIndex = idx;
-  }
+    pointerStartX = e.clientX;
+    pointerStartY = e.clientY;
+    ghostX = e.clientX;
+    ghostY = e.clientY;
+    pointerDragging = false;
 
-  function onCardDrop(e: DragEvent, idx: number) {
-    e.preventDefault();
-    const rawFrom = e.dataTransfer?.getData('text/plain');
-    const parsedFrom = rawFrom !== undefined && rawFrom !== '' ? Number(rawFrom) : dragIndex;
-    if (parsedFrom !== null && !Number.isNaN(parsedFrom) && parsedFrom !== idx) {
-      const copy = [...items];
-      const [moved] = copy.splice(parsedFrom, 1);
-      copy.splice(idx, 0, moved);
-      syncFilesFromItems(copy);
-    }
-    dragIndex = null;
-    dragOverIndex = null;
-  }
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - pointerStartX;
+      const dy = ev.clientY - pointerStartY;
+      if (!pointerDragging && Math.hypot(dx, dy) > 6) {
+        pointerDragging = true;
+      }
+      if (!pointerDragging) return;
+      ev.preventDefault();
+      ghostX = ev.clientX;
+      ghostY = ev.clientY;
+      const under = document.elementsFromPoint(ev.clientX, ev.clientY);
+      const cardEl = under.find((el) => el instanceof HTMLElement && el.dataset.orgIndex !== undefined) as HTMLElement | undefined;
+      if (cardEl && cardEl.dataset.orgIndex !== undefined) {
+        dragOverIndex = Number(cardEl.dataset.orgIndex);
+      }
+    };
 
-  function onCardDragEnd() {
-    dragIndex = null;
-    dragOverIndex = null;
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (pointerDragging && dragIndex !== null && dragOverIndex !== null && dragIndex !== dragOverIndex) {
+        const copy = [...items];
+        const [moved] = copy.splice(dragIndex, 1);
+        copy.splice(dragOverIndex, 0, moved);
+        previewIndex = dragOverIndex;
+        syncFilesFromItems(copy);
+      }
+      pointerDragging = false;
+      dragIndex = null;
+      dragOverIndex = null;
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   let activePreviewItem = $derived(items[previewIndex] ?? items[0] ?? null);
@@ -391,13 +413,11 @@
             class="org-card"
             class:is-first={i === 0}
             class:is-selected={i === previewIndex}
-            class:drag-over={dragOverIndex === i && dragIndex !== i}
-            draggable="true"
+            class:is-dragging={pointerDragging && dragIndex === i}
+            class:drag-over={pointerDragging && dragOverIndex === i && dragIndex !== i}
+            data-org-index={i}
             role="listitem"
-            ondragstart={(e) => onCardDragStart(e, i)}
-            ondragover={(e) => onCardDragOver(e, i)}
-            ondrop={(e) => onCardDrop(e, i)}
-            ondragend={onCardDragEnd}
+            onpointerdown={(e) => startPointerDrag(e, i)}
           >
             <div class="card-head">
               <span class="order-badge tabular-nums" class:first={i === 0}>
@@ -606,9 +626,52 @@
       {/if}
     </div>
   {/if}
+  {#if pointerDragging && dragIndex !== null && items[dragIndex]}
+    <div
+      class="drag-ghost"
+      style="left: {ghostX + 14}px; top: {ghostY + 14}px;"
+    >
+      <span class="ghost-idx">#{dragIndex + 1}</span>
+      <span>{items[dragIndex].label || items[dragIndex].fileName}</span>
+      {#if dragOverIndex !== null && dragOverIndex !== dragIndex}
+        <span class="ghost-arrow">→ #{dragOverIndex + 1}</span>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
+  .drag-ghost {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  }
+  .ghost-idx {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+  }
+  .ghost-arrow {
+    font-weight: 700;
+  }
+  :global(.org-card) {
+    cursor: grab;
+    user-select: none;
+  }
+  :global(.org-card.is-dragging) {
+    opacity: 0.42;
+    cursor: grabbing;
+  }
   .org-wrap {
     display: flex;
     flex-direction: column;
